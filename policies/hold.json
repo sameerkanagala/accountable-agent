@@ -1,0 +1,17 @@
+{
+  "id": "hold",
+  "version": 1,
+  "label": "Hold the answer",
+  "retrieval": {
+    "min_cosine": 0.4,
+    "top_k": 4
+  },
+  "freshness": {
+    "on_stale_index": "withhold",
+    "max_tool_age_s": 30
+  },
+  "grounding": {
+    "quotes_must_match": true,
+    "numbers_must_match": true
+  }
+}

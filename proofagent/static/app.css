@@ -1,0 +1,86 @@
+@font-face{font-family:B612;src:url(fonts/b612-latin-400-normal.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:B612;src:url(fonts/b612-latin-700-normal.woff2) format("woff2");font-weight:700;font-display:swap}
+@font-face{font-family:"B612 Mono";src:url(fonts/b612-mono-latin-400-normal.woff2) format("woff2");font-display:swap}
+:root{--sky:#d5e3ee;--sheet:#fff;--ink:#14253d;--soft:#4d607a;--line:#a9bfd1;--blue:#1b4fc4;--ok:#17693f;--late:#8a5200;--late-bg:#ffe9bf;--bad:#b0261c;--bad-bg:#fbdedb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--sky);color:var(--ink);font:16px/1.55 B612,Verdana,sans-serif}
+header,main{max-width:1240px;margin:0 auto;padding:0 28px}
+header{padding-top:32px;padding-bottom:24px}
+h1{font-size:30px;line-height:1.2;margin:0 0 8px;letter-spacing:-.01em}
+header p{margin:0;max-width:66ch;color:var(--soft)}
+main{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(300px,1fr);gap:36px;padding-bottom:64px;align-items:start}
+button,input,textarea{font:inherit;color:inherit}
+button{background:none;border:1px solid var(--line);border-radius:4px;padding:7px 12px;cursor:pointer;background:var(--sheet);font-size:14px}
+button:hover{border-color:var(--ink)}
+button:disabled{opacity:.55;cursor:default}
+button.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:700}
+button.primary:hover{background:#143d9b}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+label[for=q]{display:block;font-weight:700;margin-bottom:8px}
+.row{display:flex;gap:8px}
+#q{flex:1;min-width:0;padding:12px 14px;border:1px solid var(--ink);border-radius:4px;background:var(--sheet)}
+.row .primary{padding:0 24px;font-size:16px}
+.samples{display:flex;flex-wrap:wrap;gap:6px 18px;margin:12px 0 18px}
+.samples button{border:0;background:none;padding:2px 0;color:var(--blue);text-decoration:underline;text-underline-offset:3px;text-align:left}
+fieldset{border:0;padding:0;margin:0 0 8px}
+legend{padding:0;font-size:14px;color:var(--soft);margin-bottom:6px}
+#policies{display:flex;flex-wrap:wrap;gap:4px 20px}
+#policies label{display:flex;gap:7px;align-items:center;font-size:15px;cursor:pointer}
+input[type=radio]{accent-color:var(--blue);width:17px;height:17px;margin:0}
+#error{color:var(--bad);margin:8px 0 0}
+#error:empty{display:none}
+#empty{color:var(--soft);max-width:56ch;margin-top:28px}
+#answers{margin-top:24px;display:grid;gap:24px}
+
+#all{margin-top:24px}
+/* The answer is a ticket; its proof is the stub. A failed check tears the stub off. */
+.ticket{display:grid;grid-template-columns:minmax(0,1fr) 256px}
+.body,.stub{background:var(--sheet);padding:20px 22px}
+.body{border-radius:6px 0 0 6px}
+.stub{border-left:2px dashed var(--line);border-radius:0 6px 6px 0;transition:transform .35s ease,background-color .2s;transform-origin:0 100%;font-size:13.5px;line-height:1.4}
+.ticket.broken .stub{transform:translate(10px,8px) rotate(2.5deg);background:var(--bad-bg);border-left-color:var(--bad)}
+.ticket.late .stub{background:var(--late-bg)}
+.asked{margin:0 0 6px;color:var(--soft);font-size:14px;overflow-wrap:anywhere}
+.text{margin:0 0 14px;font-size:18px;line-height:1.5;overflow-wrap:anywhere}
+.ticket.withheld .text{color:var(--late)}
+.text textarea{width:100%;min-height:96px;font-size:17px;padding:8px;border:2px solid var(--bad);border-radius:4px}
+.sources{list-style:none;margin:0 0 14px;padding:0;font-size:14px}
+.sources li{border-top:1px solid var(--sky);padding:7px 0}
+.sources b{font-weight:700}
+.sources span{color:var(--soft)}
+.tools{display:flex;flex-wrap:wrap;gap:8px}
+.verdict{font-weight:700;font-size:19px;margin:0 0 10px;color:var(--ok)}
+.late .verdict{color:var(--late)}
+.broken .verdict{color:var(--bad)}
+.checks{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.checks li{display:grid;grid-template-columns:18px 1fr;gap:4px}
+.checks svg{width:14px;height:14px;margin-top:2px}
+.checks small{display:block;color:var(--soft);font-size:12.5px;overflow-wrap:anywhere}
+.ok svg{color:var(--ok)}.note svg{color:var(--late)}.fail{color:var(--bad)}.fail small{color:var(--bad)}
+details{grid-column:1/-1;background:var(--sheet);border-top:1px solid var(--line);padding:12px 22px;border-radius:0 0 6px 6px;font-size:14px}
+.ticket.open .body{border-radius:6px 0 0 0}.ticket.open .stub{border-radius:0 6px 0 0}
+dl{display:grid;grid-template-columns:150px minmax(0,1fr);gap:6px 16px;margin:0 0 14px}
+dt{color:var(--soft)}dd{margin:0;overflow-wrap:anywhere}
+pre{font:12.5px/1.5 "B612 Mono",monospace;max-height:320px;overflow:auto;background:#eef4f8;padding:12px;border-radius:4px;margin:0}
+code{font:12.5px "B612 Mono",monospace}
+
+.rules h2{font-size:21px;margin:0 0 6px}
+#privacy{font-size:14px;color:var(--soft);margin:0 0 14px}
+#lag{background:var(--late-bg);border-radius:6px;padding:14px 16px;margin-bottom:14px;font-size:15px}
+#lag p{margin:0 0 10px}
+.bar{height:6px;background:#f2cf8a;border-radius:3px;overflow:hidden;margin-bottom:12px}
+.bar i{display:block;height:100%;width:0;background:var(--late)}
+#lag .tools button{border-color:#d3a349}
+.doc{border-top:2px solid var(--ink);padding:10px 0 14px}
+.doc h3{font-size:16px;margin:0}
+.ver{font-size:13.5px;color:var(--soft);margin:0 0 6px}
+.ver mark{background:var(--late-bg);color:var(--late);padding:1px 5px;border-radius:3px}
+.sec{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 0;border-top:1px solid var(--line);border-radius:0;font-size:15px}
+.sec:hover{color:var(--blue)}
+.edit{padding:2px 0 14px}
+.edit textarea{width:100%;min-height:148px;padding:10px;border:1px solid var(--ink);border-radius:4px;font-size:15px;line-height:1.5;resize:vertical}
+.edit .tools{margin-top:8px;align-items:center}
+.edit small{color:var(--soft)}
+@media(max-width:940px){main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:640px){header,main{padding-left:16px;padding-right:16px}.ticket{grid-template-columns:minmax(0,1fr)}.body{border-radius:6px 6px 0 0}.stub{border-left:0;border-top:2px dashed var(--line);border-radius:0 0 6px 6px}.ticket.open .stub{border-radius:0}dl{grid-template-columns:1fr;gap:0}dd{margin-bottom:8px}.ticket.broken .stub{transform:translate(4px,10px) rotate(1.5deg)}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Skylark Air: answers with proof</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <h1>Skylark Air help desk</h1>
+  <p>Every answer comes with a signed receipt showing which rule version, live data and settings produced it. Skylark is a fictional airline.</p>
+</header>
+<main>
+  <section class="desk" aria-label="Ask a question">
+    <form id="ask">
+      <label for="q">Ask about fares, bags, refunds or a flight</label>
+      <div class="row">
+        <input id="q" maxlength="400" autocomplete="off" placeholder="Can I get a refund on a Classic fare?">
+        <button class="primary">Ask</button>
+      </div>
+      <div id="samples" class="samples"></div>
+      <fieldset>
+        <legend>If a rule has changed but search hasn't caught up</legend>
+        <div id="policies"></div>
+      </fieldset>
+      <p id="error" role="alert"></p>
+    </form>
+    <div id="answers" aria-live="polite"></div>
+    <p id="empty">Answers appear here. Try a question, then edit a rule and ask the same thing again before search catches up.</p>
+    <button id="all" hidden>Download all receipts</button>
+  </section>
+  <section class="rules" aria-label="Rulebook">
+    <h2>Rulebook</h2>
+    <p id="privacy"></p>
+    <div id="lag" hidden></div>
+    <div id="docs"></div>
+    <button id="reset" hidden>Discard my edits</button>
+  </section>
+</main>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

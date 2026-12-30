@@ -1,0 +1,219 @@
+"""The claims this project makes, each tested by trying to break it."""
+import base64
+import copy
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import pytest
+
+import proofagent.agent as agent_mod
+from proofagent.agent import Agent
+from proofagent.brains import ClaudeBrain
+from proofagent.corpus import Corpus, CorpusError
+from proofagent.crypto import canon, open_unverified
+from proofagent.embed import Embedder
+from proofagent.verify import verify, verify_chain
+
+pytestmark = pytest.mark.anyio
+REFUND = "Can I get a refund on a Classic fare?"
+NEW = ("Saver fares are not refundable after 24 hours. Classic fares can be refunded for a fee of $45 "
+       "per passenger. Flex fares are fully refundable until departure.")
+
+
+@pytest.fixture(scope="module")
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture(scope="module")
+def embedder():
+    return Embedder()
+
+
+@pytest.fixture(scope="module")
+async def agent(tmp_path_factory, embedder):
+    from proofagent.brains import RulesBrain
+    a = Agent(tmp_path_factory.mktemp("keys"), brain=RulesBrain(embedder), embedder=embedder)
+    a.sign_release()
+    async with a:
+        yield a
+
+
+def status(result, cid):
+    return next(c["status"] for c in result["checks"] if c["id"] == cid)
+
+
+def resign(agent, receipt, change):
+    """An attacker who has the agent key but none of the others."""
+    r = copy.deepcopy(receipt)
+    change(r)
+    return agent.signer.sign("receipt", r)
+
+
+async def test_policy_and_live_answers_verify(agent, embedder):
+    q = "How much is Boston to Lisbon and can I get a refund on a Saver fare?"
+    out = await agent.ask(q, agent.workspace())
+    r = out["receipt"]
+    assert r["outcome"] == "answered" and r["evidence"]["sections"] and r["evidence"]["tools"]
+    assert r["evidence"]["sections"][0]["leaf"]["section"] == "refunds"
+    res = verify(out["envelope"], agent.trust, q, out["salt"], embedder)
+    assert res["verified"], res
+    assert not verify(out["envelope"], agent.trust, q + "?", out["salt"])["verified"]
+
+
+async def test_any_changed_byte_breaks_the_receipt(agent):
+    out = await agent.ask(REFUND, agent.workspace())
+    env = copy.deepcopy(out["envelope"])
+    env["payload"] = base64.b64encode(base64.b64decode(env["payload"]).replace(b"$90", b"$10")).decode()
+    assert not verify(env, agent.trust)["verified"]
+
+
+async def test_agent_key_alone_cannot_forge_sources(agent):
+    policy_ans = (await agent.ask(REFUND, agent.workspace()))["receipt"]
+    live = (await agent.ask("Fare from Boston to Lisbon", agent.workspace()))["receipt"]
+    older = (await agent.ask("Fare from Boston to Lisbon", agent.workspace()))["receipt"]
+
+    def fake_section(r):
+        s = r["evidence"]["sections"][0]
+        s["text"] = s["text"].replace("$90", "$10")
+        s["leaf"]["sha256"] = agent_mod.sha256(s["text"])
+
+    def fake_price(r):
+        env = r["evidence"]["tools"][0]["attestation"]
+        st = open_unverified(env)
+        st["result"]["fares"][0]["usd"] = 1
+        env["payload"] = base64.b64encode(canon(st)).decode()
+
+    def fake_claim(r):
+        a = r["answer"]
+        a["claims"][0]["text"] = "Classic fares can be refunded for $10."
+        a["text"] = " ".join(c["text"] for c in a["claims"])
+        a["sha256"] = agent_mod.sha256(a["text"])
+
+    def lower_threshold(r):
+        r["policy"]["body"]["retrieval"]["min_cosine"] = 0.01
+        r["policy"]["sha256"] = agent_mod.sha256(canon(r["policy"]["body"]))
+
+    for receipt, change, check in (
+        (policy_ans, fake_section, "sections"), (live, fake_price, "tools"), (policy_ans, fake_claim, "grounded"),
+        (policy_ans, lower_threshold, "release"),
+        (policy_ans, lambda r: r["agent"]["build"].update(sha256="0" * 64), "release"),
+        (live, lambda r: r["evidence"].update(tools=older["evidence"]["tools"]), "tools"),
+        (policy_ans, lambda r: r["evidence"]["sections"][0].update(score=0.99), "policy"),
+    ):
+        res = verify(resign(agent, receipt, change), agent.trust)
+        assert not res["verified"] and status(res, check) == "fail", (check, res["checks"])
+
+
+async def test_index_lag_under_each_policy(agent):
+    for policy, outcome, has, behind in (("hold", "withheld", None, True), ("serve", "answered", "$90", True),
+                                         ("reread", "answered", "$45", False)):
+        ws = agent.workspace(index_lag_s=60)
+        assert ws.publish("fare-rules", "refunds", NEW).version == 3
+        out = await agent.ask(REFUND, ws, policy)
+        r, res = out["receipt"], verify(out["envelope"], agent.trust)
+        assert r["outcome"] == outcome and bool(r["corpus"]["behind"]) == behind
+        assert has is None or has in r["answer"]["text"]
+        assert res["verified"], res["checks"]
+        assert status(res, "corpus") == "note"  # visitor edits never look official
+        if policy == "serve":
+            assert status(res, "policy") == "note"
+
+
+async def test_serving_stale_cannot_be_hidden(agent):
+    ws = agent.workspace(index_lag_s=60)
+    ws.publish("fare-rules", "refunds", NEW)
+    r = (await agent.ask(REFUND, ws, "serve"))["receipt"]
+
+    def hide(x):
+        x["corpus"]["behind"] = []
+        next(d for d in x["policy"]["decisions"] if d["rule"] == "index_current").update({"pass": True})
+    assert not verify(resign(agent, r, hide), agent.trust)["verified"]
+    assert not verify(resign(agent, r, lambda x: x.update(scope="official")), agent.trust)["verified"]
+
+
+async def test_unrelated_documents_still_answer_during_lag(agent):
+    ws = agent.workspace(index_lag_s=60)
+    ws.publish("fare-rules", "refunds", NEW)
+    assert (await agent.ask("Can I bring my dog?", ws))["receipt"]["outcome"] == "answered"
+
+
+async def test_index_catches_up_and_edits_are_private(agent):
+    a, b = agent.workspace(index_lag_s=0.2), agent.workspace()
+    a.publish("fare-rules", "refunds", NEW)
+    time.sleep(0.25)
+    assert "$45" in (await agent.ask(REFUND, a))["receipt"]["answer"]["text"]
+    other = (await agent.ask(REFUND, b))["receipt"]
+    assert "$90" in other["answer"]["text"] and other["scope"] == "official"
+    a.reset()
+    assert "$90" in (await agent.ask(REFUND, a))["receipt"]["answer"]["text"]
+
+
+async def test_workspace_is_bounded(agent):
+    ws = agent.workspace()
+    for i in range(ws.MAX_EDITS):
+        ws.publish("baggage", "checked", f"A checked bag costs ${100 + i} on every fare we sell.")
+    with pytest.raises(CorpusError):
+        ws.publish("baggage", "checked", "One more edit than the demo allows you to make.")
+    assert len(ws.history["baggage"]) == ws.KEEP_VERSIONS
+    with pytest.raises(CorpusError):
+        agent.workspace().publish("baggage", "checked", "x" * 5000)
+
+
+async def test_off_topic_is_withheld_with_proof(agent):
+    out = await agent.ask("What is the capital of France?", agent.workspace())
+    assert out["receipt"]["withheld_because"] == "has_evidence"
+    assert verify(out["envelope"], agent.trust)["verified"]
+
+
+async def test_pii_never_reaches_the_receipt(agent):
+    out = await agent.ask("I'm a.silva@example.com, card 4242 4242 4242 4242. Can I cancel within 24 hours?", agent.workspace())
+    raw = json.dumps(out["receipt"])
+    assert "silva" not in raw and "4242" not in raw
+    assert out["receipt"]["redactor"]["redacted"] == {"EMAIL": 1, "CARD": 1}
+
+
+async def test_removed_receipt_is_noticed(agent):
+    envs, prev = [], None
+    for i in range(3):
+        out = await agent.ask(REFUND, agent.workspace(), seq=i + 1, prev=prev)
+        envs.append(out["envelope"]); prev = out["hash"]
+    assert verify_chain(envs) is None
+    assert verify_chain([envs[0], envs[2]])
+
+
+def test_released_version_cannot_be_edited(agent, embedder, tmp_path):
+    lock = agent.corpus.lock()
+    src = Path(agent_mod.ROOT / "corpus/baggage/v1.md").read_text()
+    (tmp_path / "baggage").mkdir()
+    (tmp_path / "baggage/v1.md").write_text(src.replace("$35", "$30"))
+    with pytest.raises(ValueError, match="Add v2"):
+        Corpus(tmp_path, agent.corpus.signer, embedder, lock)
+
+
+def fake_claude(*turns):
+    turns = iter(turns)
+
+    async def create(**_):
+        name, args = next(turns)
+        return NS(content=[NS(type="tool_use", id="t1", name=name, input=args)])
+    return ClaudeBrain(client=NS(messages=NS(create=create)), model="stub")
+
+
+@pytest.mark.parametrize("claim,outcome", [
+    ({"text": "A Classic refund costs $90.", "evidence": "S1", "quote": "a fee of $90 per passenger"}, "answered"),
+    ({"text": "A Classic refund costs $20.", "evidence": "S1", "quote": "a fee of $90 per passenger"}, "withheld"),
+    ({"text": "A Classic refund is free.", "evidence": "S1", "quote": "refunds are free"}, "withheld"),
+    ({"text": "A Classic refund costs $90.", "evidence": "S9", "quote": "a fee of $90 per passenger"}, "withheld"),
+])
+async def test_model_claims_go_through_the_gates(agent, claim, outcome):
+    real, agent.brain = agent.brain, fake_claude(("search_policies", {"query": "Classic fare refund fee"}),
+                                                 ("submit_answer", {"claims": [claim]}))
+    try:
+        out = await agent.ask(REFUND, agent.workspace())
+    finally:
+        agent.brain = real
+    assert out["receipt"]["outcome"] == outcome
+    assert verify(out["envelope"], agent.trust)["verified"]

@@ -1,0 +1,208 @@
+"""Versioned corpus, signed snapshots, and a private ephemeral workspace per visitor.
+
+Two pointers matter:
+  head   what is published right now
+  index  what retrieval can actually see
+Publishing moves `head` at once. `index` follows after a delay, like a real embedding job.
+Both are signed manifests, so a receipt can prove whether the index was behind.
+"""
+import re
+import time
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timezone
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+
+from .crypto import Signer, canon, merkle, sha256
+
+_SECTION = re.compile(r"^## (?P<title>.+?) \{#(?P<id>[a-z0-9-]+)\}\n(?P<text>.*?)(?=^## |\Z)", re.M | re.S)
+
+
+def now_iso(t: float | None = None) -> str:
+    return datetime.fromtimestamp(t or time.time(), timezone.utc).isoformat(timespec="milliseconds")
+
+
+class CorpusError(Exception):
+    """The request can't be applied; the message is safe to show to a visitor."""
+
+
+@dataclass(frozen=True)
+class Section:
+    id: str
+    title: str
+    text: str
+
+    @property
+    def sha256(self) -> str:
+        return sha256(self.text)
+
+    @property
+    def embed_text(self) -> str:
+        return f"{self.title}. {self.text}"
+
+
+@dataclass(frozen=True)
+class DocVersion:
+    doc: str
+    title: str
+    version: int
+    effective_from: str
+    sections: tuple[Section, ...]
+
+    @property
+    def sha256(self) -> str:
+        return sha256(canon([self.doc, self.title, self.version, self.effective_from,
+                             [[s.id, s.title, s.sha256] for s in self.sections]]))
+
+
+def parse(path: Path) -> DocVersion:
+    _, front, body = path.read_text(encoding="utf-8").split("---\n", 2)
+    meta = dict(line.split(": ", 1) for line in front.strip().splitlines())
+    sections = tuple(Section(m["id"], m["title"].strip(), " ".join(m["text"].split())) for m in _SECTION.finditer(body))
+    if not sections or len({s.id for s in sections}) != len(sections):
+        raise ValueError(f"{path}: needs at least one section, and section ids must be unique")
+    if path.stem != f"v{int(meta['version'])}":
+        raise ValueError(f"{path}: file name and version do not match")
+    date.fromisoformat(meta["effective_from"])
+    return DocVersion(path.parent.name, meta["title"], int(meta["version"]), meta["effective_from"], sections)
+
+
+class Snapshot:
+    """An immutable set of document versions, with a signed Merkle root over every section."""
+
+    def __init__(self, docs: dict[str, DocVersion], signer: Signer, published_at: float):
+        self.docs = docs
+        self.sections = [(d, s) for _, d in sorted(docs.items()) for s in d.sections]
+        self.leaves = [self.leaf(d, s) for d, s in self.sections]
+        root, self.proofs = merkle([canon(x) for x in self.leaves])
+        self.sandbox = signer.role == "sandbox"
+        self.envelope = signer.sign("snapshot", {
+            "schema": "proofagent.snapshot/v1",
+            "scope": signer.role,
+            "root": root,
+            "leaf_count": len(self.leaves),
+            "docs": {k: {"version": d.version, "sha256": d.sha256} for k, d in sorted(docs.items())},
+            "published_at": now_iso(published_at),
+        })
+        self.root = root
+
+    @staticmethod
+    def leaf(d: DocVersion, s: Section) -> dict:
+        return {"doc": d.doc, "version": d.version, "effective_from": d.effective_from,
+                "section": s.id, "title": s.title, "sha256": s.sha256}
+
+
+class Corpus:
+    """The official corpus on disk. Read-only at runtime and shared by every visitor."""
+
+    def __init__(self, root: Path, signer: Signer, embedder, lock: dict | None = None):
+        self.versions: dict[str, list[DocVersion]] = {}
+        for path in sorted(root.glob("*/v*.md")):
+            v = parse(path)
+            # A published version never changes. Fixing a typo means publishing a new version.
+            locked = (lock or {}).get(f"{v.doc}@v{v.version}")
+            if locked and locked != v.sha256:
+                raise ValueError(f"{path} was edited after release. Add v{v.version + 1} instead.")
+            self.versions.setdefault(v.doc, []).append(v)
+        for vs in self.versions.values():
+            vs.sort(key=lambda v: v.version)
+        self.signer, self.embedder = signer, embedder
+        self.vector = lru_cache(maxsize=4096)(lambda text: embedder.encode([text])[0])
+
+    def lock(self) -> dict:
+        return {f"{v.doc}@v{v.version}": v.sha256 for vs in self.versions.values() for v in vs}
+
+    def active(self) -> Snapshot:
+        """Latest version of each document whose effective date has arrived."""
+        return self._active(datetime.now(timezone.utc).date().isoformat())
+
+    @lru_cache(maxsize=2)
+    def _active(self, today: str) -> Snapshot:
+        docs = {}
+        for doc, versions in self.versions.items():
+            live = [v for v in versions if v.effective_from <= today]
+            if live:
+                docs[doc] = live[-1]
+        return Snapshot(docs, self.signer, time.time())
+
+
+class Workspace:
+    """One visitor's private view of the corpus. In memory only, and capped."""
+
+    MAX_EDITS = 8
+    MAX_TEXT = 700
+    KEEP_VERSIONS = 5
+
+    def __init__(self, corpus: Corpus, sandbox_signer: Signer, index_lag_s: float = 20.0):
+        self.corpus, self._signer, self.lag = corpus, sandbox_signer, index_lag_s
+        self.reset()
+
+    def reset(self):
+        self.edits = 0
+        self.history: dict[str, list[DocVersion]] = {}
+        self._own: dict[str, DocVersion] = {}
+        self._head = self._index = None
+        self._index_due: float | None = None
+
+    # -- pointers ---------------------------------------------------------------
+    @property
+    def head(self) -> Snapshot:
+        return self._head or self.corpus.active()
+
+    @property
+    def index(self) -> Snapshot:
+        if self._index_due is not None and time.time() >= self._index_due:
+            self.index_now()
+        return self._index or self.corpus.active()
+
+    def behind(self) -> list[dict]:
+        """Documents whose published version is newer than the one retrieval can see."""
+        index, head = self.index.docs, self.head.docs
+        return [{"doc": k, "indexed": index[k].version, "published": d.version}
+                for k, d in sorted(head.items()) if index[k].sha256 != d.sha256]
+
+    def index_eta(self) -> float:
+        return max(0.0, self._index_due - time.time()) if self.behind() and self._index_due else 0.0
+
+    # -- changes ----------------------------------------------------------------
+    def publish(self, doc: str, section: str, text: str) -> DocVersion:
+        text = " ".join(text.split())
+        current = self.head.docs.get(doc)
+        if current is None or section not in {s.id for s in current.sections}:
+            raise CorpusError("That section does not exist.")
+        if not 20 <= len(text) <= self.MAX_TEXT:
+            raise CorpusError(f"Section text must be 20 to {self.MAX_TEXT} characters.")
+        if text == next(s.text for s in current.sections if s.id == section):
+            raise CorpusError("Nothing changed, so there is no new version to publish.")
+        if self.edits >= self.MAX_EDITS:
+            raise CorpusError(f"This demo allows {self.MAX_EDITS} edits per visit. Reset to start again.")
+
+        before = self.index  # pin what retrieval sees before the head moves
+        # Number past every official version, including ones that are not in effect yet.
+        top = max(current.version, self.corpus.versions[doc][-1].version)
+        new = replace(current, version=top + 1, effective_from=datetime.now(timezone.utc).date().isoformat(),
+                      sections=tuple(replace(s, text=text) if s.id == section else s for s in current.sections))
+        self._own[doc] = new
+        self.history[doc] = (self.history.get(doc, []) + [new])[-self.KEEP_VERSIONS:]
+        # Any snapshot containing a visitor's text is signed with the sandbox key, never the corpus key.
+        self._index = before
+        self._head = Snapshot({**self.corpus.active().docs, **self._own}, self._signer, time.time())
+        if self._index_due is None:
+            self._index_due = time.time() + self.lag
+        self.edits += 1
+        return new
+
+    def index_now(self):
+        if self._head:
+            self._index = self._head
+        self._index_due = None
+
+    # -- retrieval --------------------------------------------------------------
+    def search(self, query: str, top_k: int, snap: Snapshot) -> list[tuple[float, int]]:
+        """Cosine similarity against one pinned snapshot. Returns (score, position)."""
+        q = self.corpus.embedder.encode([query])[0]
+        scores = np.stack([self.corpus.vector(s.embed_text) for _, s in snap.sections]) @ q
+        order = sorted(range(len(scores)), key=lambda i: (-scores[i], i))[:top_k]
+        return [(round(float(scores[i]), 4), i) for i in order]

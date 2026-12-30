@@ -1,0 +1,228 @@
+"""Public demo server. Visitors share the official corpus and fares; everything else is private to them.
+
+Nothing a visitor does is written to disk. Sessions are capped in number, size and age.
+Run one process: sessions live in its memory.
+"""
+import asyncio
+import logging
+import os
+import secrets
+import time
+from collections import OrderedDict, deque
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import redact
+from .agent import Agent
+from .corpus import CorpusError, Workspace
+
+KEYS = Path(os.environ.get("PROOFAGENT_KEYS", "keys"))
+LAG_S = float(os.environ.get("INDEX_LAG_S", "20"))
+IDLE_S = float(os.environ.get("SESSION_IDLE_S", "1200"))
+MAX_SESSIONS = int(os.environ.get("MAX_SESSIONS", "300"))
+ASKS_PER_MIN = int(os.environ.get("ASKS_PER_MIN", "12"))
+GLOBAL_ASKS_PER_MIN = int(os.environ.get("GLOBAL_ASKS_PER_MIN", "240"))
+SECURE_COOKIE = os.environ.get("SECURE_COOKIE", "0") == "1"
+COOKIE = "proofagent_session"
+STATIC = Path(__file__).parent / "static"
+
+
+@dataclass
+class Session:
+    ws: Workspace
+    seen: float = field(default_factory=time.time)
+    seq: int = 0
+    prev: str | None = None
+    asks: deque = field(default_factory=deque)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+class Sessions:
+    """Least-recently-used map. Old or surplus sessions simply disappear."""
+
+    def __init__(self):
+        self._all: OrderedDict[str, Session] = OrderedDict()
+
+    def sweep(self):
+        cutoff = time.time() - IDLE_S
+        while self._all and next(iter(self._all.values())).seen < cutoff:
+            self._all.popitem(last=False)
+
+    def get(self, sid: str | None) -> Session | None:
+        self.sweep()
+        s = self._all.get(sid or "")
+        if s:
+            s.seen = time.time()
+            self._all.move_to_end(sid)
+        return s
+
+    def create(self, agent: Agent) -> tuple[str, Session]:
+        self.sweep()
+        while len(self._all) >= MAX_SESSIONS:
+            self._all.popitem(last=False)
+        sid = secrets.token_urlsafe(24)
+        self._all[sid] = Session(agent.workspace(index_lag_s=LAG_S))
+        return sid, self._all[sid]
+
+    def __len__(self):
+        return len(self._all)
+
+
+log = logging.getLogger("proofagent")
+sessions, all_asks = Sessions(), deque()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    agent = Agent(KEYS)
+    if agent.release is None:
+        agent.sign_release()  # first run of the demo; a real deployment ships a release signed by CI
+    app.state.agent = agent
+    async with agent:
+        yield
+
+
+app = FastAPI(title="proof-agent", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    if int(request.headers.get("content-length") or 0) > 16_384:
+        return JSONResponse({"detail": "Request too large."}, 413)
+    res = await call_next(request)
+    res.headers["Content-Security-Policy"] = (
+        "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; "
+        "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+    res.headers["X-Content-Type-Options"] = "nosniff"
+    res.headers["Referrer-Policy"] = "no-referrer"
+    return res
+
+
+def clean(text: str) -> str:
+    """Drop lone surrogates and control characters, which can't be signed or shown reliably."""
+    text = text.encode("utf-8", "ignore").decode()
+    return "".join(c for c in text if c.isprintable() or c in "\n\t")
+
+
+def current(request: Request) -> Session:
+    s = sessions.get(request.cookies.get(COOKIE))
+    if not s:
+        raise HTTPException(410, "Your private copy has expired. Reload the page to start a new one.")
+    return s
+
+
+def throttle(q: deque, limit: int, message: str):
+    now = time.time()
+    while q and q[0] < now - 60:
+        q.popleft()
+    if len(q) >= limit:
+        raise HTTPException(429, message)
+    q.append(now)
+
+
+def view(agent: Agent, s: Session) -> dict:
+    ws = s.ws
+    index, head, base = ws.index, ws.head, agent.corpus.active()
+    docs = []
+    for k, d in sorted(head.docs.items()):
+        later = [v for v in agent.corpus.versions[k] if v.effective_from > d.effective_from and v.version > d.version]
+        docs.append({
+            "doc": k, "title": d.title, "published": d.version, "indexed": index.docs[k].version,
+            "effective_from": d.effective_from, "edited": d.sha256 != base.docs[k].sha256,
+            "upcoming": [{"version": v.version, "effective_from": v.effective_from} for v in later],
+            "sections": [{"id": x.id, "title": x.title, "text": x.text} for x in d.sections]})
+    return {"docs": docs, "behind": ws.behind(), "index_eta": round(ws.index_eta(), 1), "lag": LAG_S,
+            "sandbox": head.sandbox, "edits_left": ws.MAX_EDITS - ws.edits, "max_text": ws.MAX_TEXT,
+            "idle_minutes": round(IDLE_S / 60), "brain": agent.brain.identity,
+            "policies": [{"id": p["id"], "label": p["label"]} for p in agent.policies.values()]}
+
+
+class Ask(BaseModel):
+    question: str = Field(min_length=2, max_length=400)
+    policy: Literal["hold", "reread", "serve"] = "hold"
+
+
+class Edit(BaseModel):
+    doc: str = Field(max_length=60)
+    section: str = Field(max_length=60)
+    text: str = Field(max_length=2000)
+
+
+@app.get("/api/state")
+async def state(request: Request, response: Response):
+    s = sessions.get(request.cookies.get(COOKIE))
+    if not s:
+        sid, s = sessions.create(app.state.agent)
+        response.set_cookie(COOKIE, sid, httponly=True, samesite="strict", secure=SECURE_COOKIE, max_age=int(IDLE_S * 3))
+    return view(app.state.agent, s)
+
+
+@app.post("/api/edit")
+async def edit(body: Edit, request: Request):
+    s = current(request)
+    text, removed = redact.redact(clean(body.text))
+    async with s.lock:
+        try:
+            new = s.ws.publish(body.doc, body.section, text)
+        except CorpusError as e:
+            raise HTTPException(400, str(e)) from None
+        return {"version": new.version, "redacted": removed, "state": view(app.state.agent, s)}
+
+
+@app.post("/api/index-now")
+async def index_now(request: Request):
+    s = current(request)
+    async with s.lock:
+        s.ws.index_now()
+        return view(app.state.agent, s)
+
+
+@app.post("/api/reset")
+async def reset(request: Request):
+    s = current(request)
+    async with s.lock:
+        s.ws.reset()
+        return view(app.state.agent, s)
+
+
+@app.post("/api/ask")
+async def ask(body: Ask, request: Request):
+    s, agent = current(request), app.state.agent
+    question = clean(body.question).strip()
+    if len(question) < 2:
+        raise HTTPException(400, "Type a question first.")
+    async with s.lock:  # one at a time per visitor, so the receipt sequence stays unbroken
+        throttle(s.asks, ASKS_PER_MIN, "That's a lot of questions. Wait a minute and try again.")
+        throttle(all_asks, GLOBAL_ASKS_PER_MIN, "The demo is busy. Try again in a minute.")
+        try:
+            out = await asyncio.wait_for(agent.ask(question, s.ws, body.policy, s.seq + 1, s.prev), 90)
+        except Exception:
+            log.exception("ask failed")  # the question itself is not logged
+            raise HTTPException(502, "The agent couldn't finish that answer. Try again.") from None
+        s.seq, s.prev = s.seq + 1, out["hash"]
+        return {"envelope": out["envelope"], "salt": out["salt"], "question": question, "state": view(agent, s)}
+
+
+@app.get("/.well-known/proof-agent-trust.json")
+async def trust():
+    return app.state.agent.trust
+
+
+@app.get("/verify.py")
+async def verifier():
+    return FileResponse(Path(__file__).parent / "verify.py", media_type="text/x-python", filename="verify.py")
+
+
+@app.get("/")
+async def home():
+    return FileResponse(STATIC / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
