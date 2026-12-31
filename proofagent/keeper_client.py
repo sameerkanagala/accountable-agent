@@ -1,6 +1,7 @@
 """How the agent talks to the key service, and how it starts a private one for local use."""
 import asyncio
 import json
+import logging
 import os
 import secrets
 import socket
@@ -15,6 +16,9 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
 ROOT = Path(__file__).resolve().parent.parent
+log = logging.getLogger("proofagent")
+HINTS = {401: "KEEPER_TOKEN isn't the same in both services.",
+         404: "Something else is running at that address. Its start command should be: python -m proofagent.cli keeper"}
 
 
 class KeeperUnavailable(Exception):
@@ -42,7 +46,7 @@ class KeeperClient:
         if res.status_code == 422:
             raise KeeperRefused(res.json().get("detail", "Not signed."))
         if res.status_code != 200:
-            raise KeeperUnavailable(f"The key service answered {res.status_code}.")
+            raise KeeperUnavailable(f"The key service answered {res.status_code}. {HINTS.get(res.status_code, '')}".strip())
         return res.json()
 
     async def identity(self) -> dict:
@@ -71,6 +75,7 @@ class KeeperClient:
 async def connect(keys_dir: Path | None = None, wait_s: float = 90):
     """Use the service at KEEPER_URL, or start one beside us when it isn't set."""
     url, token, child = os.environ.get("KEEPER_URL"), os.environ.get("KEEPER_TOKEN", ""), None
+    url_given = bool(url)
     if not url:
         with socket.create_server(("127.0.0.1", 0)) as s:
             port = s.getsockname()[1]
@@ -81,16 +86,22 @@ async def connect(keys_dir: Path | None = None, wait_s: float = 90):
                                  env=env, cwd=ROOT)
     client = KeeperClient(url, token)
     try:
-        deadline = time.time() + wait_s
+        start, told = time.time(), None
         while True:
             try:
                 await client.identity()
+                if told:
+                    log.warning("The key service answered. Starting.")
                 break
             except KeeperUnavailable as e:
                 if child and child.poll() is not None:
                     raise RuntimeError("The key service stopped while starting. Its message is above.") from None
-                if time.time() > deadline:
+                waited = time.time() - start
+                if waited > wait_s:
                     raise RuntimeError(f"No key service at {url}. {e}") from None
+                if url_given and waited > 1 and (told is None or told[0] != str(e) or time.time() - told[1] > 15):
+                    log.warning("Waiting for the key service at %s (%d of %d seconds). %s", url, waited, wait_s, e)
+                    told = (str(e), time.time())
                 await asyncio.sleep(0.25)
         yield client
     finally:

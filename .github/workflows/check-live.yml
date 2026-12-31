@@ -2,6 +2,10 @@ name: Check live site
 
 # Railway reports each finished deploy back to GitHub, which starts this.
 # Set the repository variable SITE_URL to your own site. Without it (a fork, say) the job is skipped.
+#
+# A problem shows as a warning, never as a failed run. This runs on the commit being deployed, and
+# Railway's "Wait for CI" refuses to deploy a commit with any failed run, so a red mark here could
+# block the very deploy that would fix the site.
 on:
   deployment_status:
   workflow_dispatch:
@@ -30,10 +34,19 @@ jobs:
           python-version: "3.13"
       - run: pip install "$(grep '^cryptography==' requirements.txt)"
       - name: The new commit is live and its receipts verify
+        id: deployed
+        continue-on-error: true
         if: github.event_name == 'deployment_status'
         env:
           COMMIT: ${{ github.event.deployment.sha }}
         run: python ci/check_site.py "$SITE_URL" --commit "$COMMIT" --wait 420
       - name: Receipts verify
+        id: manual
+        continue-on-error: true
         if: github.event_name == 'workflow_dispatch'
         run: python ci/check_site.py "$SITE_URL"
+      - name: Warn if the live site has a problem
+        if: steps.deployed.outcome == 'failure' || steps.manual.outcome == 'failure'
+        run: |
+          echo "::warning title=The live site failed its check::Open the step above marked with an error to see which check failed."
+          echo "**The live site failed its check.** Open the job's log to see which one." >> "$GITHUB_STEP_SUMMARY"
