@@ -3,3 +3,10 @@ receipts/
 __pycache__/
 .pytest_cache/
 .venv/
+node_modules/
+sbom.*.json
+app.log
+.git
+.github
+ci
+tests

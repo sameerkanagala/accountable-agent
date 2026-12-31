@@ -95,6 +95,22 @@ Get `trust.json` (public keys) through a channel you trust, not from whoever han
 
 Tests: `pip install -r requirements-dev.txt && python -m pytest`
 
+## Pipeline
+
+Changes go through a pull request. `.github/workflows/ci.yml` runs on every PR and again on `main`:
+
+| Job | What it does |
+|---|---|
+| Tests | Runs the test suite and checks that every document version is locked |
+| Container, SBOM and scan | Builds the Dockerfile, starts it, asks questions and verifies the receipts from outside. Writes SPDX and CycloneDX SBOMs, kept 90 days as build artifacts. Fails on critical vulnerabilities that have a fix |
+| Percy | Photographs 14 screens on desktop and phone. Hashes, prices, times and versions are masked, so a difference means the design changed |
+
+`check-live.yml` runs after Railway deploys: it confirms the live site is running the new commit and that its receipts verify. You can also start it by hand from the Actions tab. Set the repository variable `SITE_URL` to your site's address to turn it on; without it the check is skipped.
+
+Percy needs a repository secret called `PERCY_TOKEN`. Without it, in a fork for example, the job still opens every screen and passes, but uploads nothing. No workflow needs editing. Turn on "Wait for CI" in Railway so a failed run on `main` never deploys.
+
+Not here yet: the release is still signed by the server at start-up, not by this pipeline. The SBOM describes the image built in CI; Railway builds its own from the same commit.
+
 ## Putting the demo on the public internet
 
 Visitors can't write rules. They pick from the prepared changes in `proofagent/changes.json`, and the server accepts only a change's id, never text. Their changes stay in memory: at most 8 each, 5 versions per document, 300 visitors, gone after 20 idle minutes. Any snapshot with a simulated change is signed by a separate **sandbox** key, so it can never verify as official.
