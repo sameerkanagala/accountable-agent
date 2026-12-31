@@ -1,6 +1,8 @@
-# proof-agent
+# Accountable Agent
 
-Question-answering agent where every answer, including a refusal, carries a signed receipt. README.md covers what a receipt proves and what it doesn't.
+The project was first called proof-agent. The Python package stays `proofagent`: the name is in the signed payload types, so renaming it breaks older receipts.
+
+Question-answering agent where every answer, including a refusal, carries a signed receipt. README.md is for newcomers; keep it short. Detail goes in `docs/how-it-works.md` and `docs/deploying.md`. Update them when behaviour changes, and retake `docs/lineage.png` if the graph changes.
 
 ## Commands
 
