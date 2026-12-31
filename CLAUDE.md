@@ -27,6 +27,13 @@ Built and tested on Python 3.13.
 - `changes.py`, `changes.json`: prepared rule changes visitors can simulate.
 - `web.py`: demo server, sessions and limits.
 
+## Pipeline
+
+- Work on a branch and open a PR. Don't push to `main`: Railway deploys it.
+- Actions are pinned to commit SHAs with the version in a comment. Keep it that way.
+- `ci/visual.py` must stay repeatable. If a new screen shows something that changes every run, mask it in `MASK`.
+- `python ci/check_site.py http://127.0.0.1:8000` checks a running copy from outside.
+
 ## Rules that keep the proof honest
 
 - `verify.py` imports only the standard library and `cryptography`. Never import project code into it.
@@ -48,6 +55,5 @@ After changing any `proofagent/*.py`, `proofagent/static/*`, `requirements.txt` 
 ## Not done yet
 
 - `ClaudeBrain` has only been tested with a stub, not the real API.
-- The Dockerfile has not been built.
 - The 0.40 cosine limit was set by hand on about 20 questions; there is no retrieval evaluation set.
 - All signing keys live in one folder. Production needs one service per key.

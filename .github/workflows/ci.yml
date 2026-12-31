@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]   # Railway's "Wait for CI" needs this
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m pytest
+      - name: Every document version is locked
+        run: python ci/check_lock.py
+
+  container:
+    name: Container, SBOM and scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build the image Railway will build
+        run: docker build --tag proof-agent:ci .
+      - name: Start it
+        run: |
+          docker run --detach --name app --publish 8000:8000 \
+            --env SECURE_COOKIE=0 --env SOURCE_COMMIT="$GITHUB_SHA" proof-agent:ci
+      - name: Ask questions and verify the receipts
+        run: |
+          pip install "$(grep '^cryptography==' requirements.txt)"
+          python ci/check_site.py http://127.0.0.1:8000 --commit "$GITHUB_SHA"
+      - name: Container logs
+        if: always()
+        run: docker logs app || true
+      - name: SBOM (SPDX)
+        uses: anchore/sbom-action@cbc38865ddc58538a945a03d89c790e960422bf2 # v0.24.4
+        with:
+          image: proof-agent:ci
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: false
+      - name: SBOM (CycloneDX)
+        uses: anchore/sbom-action@cbc38865ddc58538a945a03d89c790e960422bf2 # v0.24.4
+        with:
+          image: proof-agent:ci
+          format: cyclonedx-json
+          output-file: sbom.cdx.json
+          upload-artifact: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ github.sha }}
+          path: sbom.*.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Fail on critical vulnerabilities that have a fix
+        uses: anchore/scan-action@82049099348cd4edcc94d22cafd8f1e9f8493321 # v7.4.3
+        with:
+          sbom: sbom.spdx.json
+          output-format: table
+          severity-cutoff: critical
+          only-fixed: true
+
+  visual:
+    name: Percy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            ci/requirements-visual.txt
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ci/package-lock.json
+      - run: pip install -r requirements.txt -r ci/requirements-visual.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: npm ci --prefix ci
+      - name: Start the app
+        env:
+          INDEX_LAG_S: "600"   # long enough to photograph the gap
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          python -m proofagent.cli setup
+          nohup python -m proofagent.cli serve --port 8000 > app.log 2>&1 &
+          curl --silent --fail --retry 30 --retry-delay 1 --retry-connrefused --output /dev/null http://127.0.0.1:8000/
+      - name: Snapshots
+        # With no token (a fork, or before the secret exists) the screens are still visited, but nothing is uploaded.
+        env:
+          PERCY_TOKEN: ${{ secrets.PERCY_TOKEN }}
+        run: ci/node_modules/.bin/percy exec -- python ci/visual.py http://127.0.0.1:8000
+      - name: App log
+        if: failure()
+        run: cat app.log
