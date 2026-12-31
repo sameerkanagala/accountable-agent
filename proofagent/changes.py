@@ -45,4 +45,6 @@ def publish(ws: Workspace, change_id: str, option_id: str) -> tuple[DocVersion, 
     if not option:
         raise CorpusError("That change isn't available. It may already be published.")
     text = _section(ws.head.docs, change).replace(change["now"]["text"], option["text"])
-    return ws.publish(change["doc"], change["section"], text), change
+    new = ws.publish(change["doc"], change["section"], text)
+    ws.applied.append(f"{change_id}/{option_id}")
+    return new, change

@@ -4,22 +4,41 @@ The Dockerfile runs anywhere that runs containers. These notes are for Railway, 
 
 ## Railway
 
-1. Create a service from your fork. It finds the Dockerfile by itself.
-2. Attach a volume at `/keys`. It holds the signing keys. If it's lost, old receipts stop verifying.
-3. Set these variables:
+Two services run from the same repository: the agent, which is public, and the key service, which isn't.
+
+**1. The key service**
+
+1. Create a service from your fork, and name it `keeper`.
+2. Set its start command to `python -m proofagent.cli keeper`.
+3. Attach a volume at `/keys`. It holds the signing keys. If it's lost, old receipts stop verifying.
+4. Don't give it a public domain.
+5. Set these variables:
 
    | Variable | Value |
    |---|---|
-   | `RAILWAY_RUN_UID` | `0`, so the app can write to the volume |
+   | `KEEPER_TOKEN` | A long random value, such as the output of `openssl rand -hex 32` |
+   | `PORT` | `8080` |
+   | `RAILWAY_RUN_UID` | `0`, so it can write to the volume |
+
+**2. The agent**
+
+1. Create a second service from the same fork. It needs no volume and no start command.
+2. Set these variables:
+
+   | Variable | Value |
+   |---|---|
+   | `KEEPER_URL` | `http://keeper.railway.internal:8080` |
+   | `KEEPER_TOKEN` | The same value as the key service |
    | `PORT` | `8000`, and point the domain at the same port |
    | `SOURCE_URL` | Your repository's address, if it's public. The graph then links to the commit |
 
-4. Generate a domain.
-5. Turn on **Wait for CI**, so a failed run on `main` never deploys.
+3. Generate a domain.
+
+Turn on **Wait for CI** for both, so a failed run on `main` never deploys. Both redeploy on each push. For a minute or so the agent may be newer than the key service, and visitors are asked to try again.
 
 ## Before you share it
 
-- Run one copy only. Sessions live in its memory.
+- Run one copy of the agent only. Sessions live in its memory.
 - Set a spending limit with your host. The built-in limits are 12 questions a minute per visitor session and 240 a minute overall.
 - Leave `ANTHROPIC_API_KEY` unset unless you've set a spending limit there too.
 - Each deploy clears visitors' simulated changes and causes a short outage.
@@ -27,7 +46,7 @@ The Dockerfile runs anywhere that runs containers. These notes are for Railway, 
 
 ## For production
 
-This demo cuts two corners. All five signing keys sit in one folder; each should belong to its own service, in a KMS or HSM. And the server approves its own release at start-up; that belongs in CI, with a key the server never holds.
+One person controls both services here. In production, different teams should own them, the keys should be in a KMS or HSM, and CI should sign the release instead of the key service.
 
 ## Settings
 
@@ -37,7 +56,8 @@ This demo cuts two corners. All five signing keys sit in one folder; each should
 | `SESSION_IDLE_S` | 1200 | When an idle visitor's session is dropped |
 | `MAX_SESSIONS` | 300 | Oldest sessions are dropped beyond this |
 | `ASKS_PER_MIN`, `GLOBAL_ASKS_PER_MIN` | 12, 240 | Question limits |
-| `PROOFAGENT_KEYS` | `keys` (`/keys` in the container) | Where the keys live |
+| `KEEPER_URL`, `KEEPER_TOKEN` | none | How the agent reaches the key service. Without a URL it starts one beside itself |
+| `PROOFAGENT_KEYS` | `keys` (`/keys` in the container) | Where the key service keeps its keys |
 | `PROOFAGENT_MODEL` | `claude-opus-5-6` | Claude model, if an API key is set |
 | `SECURE_COOKIE` | 0 (1 in the container) | Send the session cookie over HTTPS only |
 | `SOURCE_COMMIT` | none | The Git commit, on hosts other than Railway |
@@ -49,8 +69,8 @@ This demo cuts two corners. All five signing keys sit in one folder; each should
 | Job | What it does |
 |---|---|
 | Tests | Runs the test suite and checks that every document version is locked |
-| Container, SBOM and scan | Builds and starts the container, asks it questions and verifies the receipts from outside. Saves SPDX and CycloneDX SBOMs for 90 days. Fails on critical vulnerabilities that have a fix |
-| Percy | Captures 14 screens on desktop and phone. Hashes, prices, times and versions are masked, so a difference means the design changed |
+| Container, SBOM and scan | Builds the container and starts both services from it, checks the agent's has no keys, asks it questions and verifies the receipts from outside. Saves SPDX and CycloneDX SBOMs for 90 days. Fails on critical vulnerabilities that have a fix |
+| Percy | Captures 18 screens on desktop and phone. Hashes, prices, times and versions are masked, so a difference means the design changed |
 
 `check-live.yml` runs after each production deploy and checks that the live site is on the new commit and its receipts verify.
 

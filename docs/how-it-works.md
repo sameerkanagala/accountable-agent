@@ -6,7 +6,25 @@
 2. **Look up.** Search finds rules by meaning. Live fares and flight status come from a database through an MCP server, which signs each result.
 3. **Propose.** The rules engine, or Claude, proposes statements. Each cites one source.
 4. **Check.** The policy decides whether those statements can be released.
-5. **Sign.** The answer or the refusal, and everything behind it, goes into a signed receipt.
+5. **Check again, then sign.** The agent sends the whole receipt to the key service. That runs the independent verifier and signs only if every check passes.
+
+## The key service
+
+The agent holds no private keys. They live in a separate service, which never signs what it's told. It signs only what it built or checked itself:
+
+| Key | What the service does before signing | So a hacked agent can't |
+|---|---|---|
+| **corpus** | Builds the official rulebook from its own copy | Invent a rule |
+| **sandbox** | Replays prepared changes by id, from its own copy | Add its own wording |
+| **fares** | Looks the fare or flight up itself, as an MCP server | Invent a price |
+| **receipt** | Runs the full verifier, recomputes similarity scores, checks the time, and checks the official rulebook is current | Get a false or policy-breaking answer signed |
+| **release** | Describes its own copy of the code and policies | Approve itself |
+
+There is no "sign this" request. If the service is down, the agent can't answer, which is the right way to fail.
+
+**What a hacked agent could still do:** refuse to answer, choose a poor rule, or leave out that a visitor had just simulated a change, since only the agent keeps track of visits. It could also show a visitor something with no receipt at all, which is why the page checks every one.
+
+Run locally, both services share your computer, so the separation protects much less. Deploy them separately for the real thing.
 
 ## The freshness policy
 
@@ -28,7 +46,7 @@ Indexing really takes milliseconds here. The demo slows it to 20 seconds so you 
 | Part | How it is proved |
 |---|---|
 | Answer | Each statement cites one source. Rules carry an exact quote; every figure must appear in its source |
-| Rulebook version and section | The section's text, its hash, and a Merkle path to a rulebook signed by the **corpus** key |
+| Rulebook version and section | The section's text, its hash, and a Merkle path to a rulebook signed by the **corpus** key, or **sandbox** if it has a simulated change |
 | Whether search was behind | Two signed lists: what search could see, and what was published |
 | Live data | The MCP server's own signature (**fares** key), tied to this receipt's id |
 | Policy | Its full text and hash, plus the result of each check |
@@ -36,7 +54,7 @@ Indexing really takes milliseconds here. The demo slows it to 20 seconds so you 
 | Question | The redacted text, plus a salted hash of the original. Only the asker gets the salt |
 | Order | Each receipt holds the hash of the one before, so a missing one shows |
 
-The **agent** key signs the whole receipt. Signatures are Ed25519 over [DSSE](https://github.com/secure-systems-lab/dsse) envelopes.
+The **receipt** key signs the whole thing. Receipts from before the key service existed were signed with keys the agent held itself. They still verify, with a note, against `retired-keys.json`. Signatures are Ed25519 over [DSSE](https://github.com/secure-systems-lab/dsse) envelopes.
 
 ## Versions and hashes
 

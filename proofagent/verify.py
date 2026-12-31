@@ -17,7 +17,7 @@ from datetime import datetime
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-VERSION = "2.1.0"  # reads receipt formats v1 and v2
+VERSION = "2.2.0"  # reads receipt formats v1 and v2
 OK, FAIL, NOTE = "ok", "fail", "note"
 
 
@@ -97,9 +97,9 @@ def verify(envelope: dict, trust: dict, question: str | None = None, salt: str |
     box = {}
 
     def signature():
-        box["r"], _ = open_envelope(envelope, "receipt", ("agent",), trust)
+        box["r"], _ = open_envelope(envelope, "receipt", ("receipt", "agent"), trust)
         need(box["r"]["schema"] in ("proofagent.receipt/v1", "proofagent.receipt/v2"), "unknown receipt version")
-        return f"signed by the agent key, sha256 {_sha(base64.b64decode(envelope['payload']))[:10]}"
+        return f"signed, sha256 {_sha(base64.b64decode(envelope['payload']))[:10]}"
 
     if not check("signature", "Receipt is unaltered", signature):
         return {"verified": False, "checks": checks, "receipt": None}
@@ -123,6 +123,9 @@ def verify(envelope: dict, trust: dict, question: str | None = None, salt: str |
             need(rel["schema"] == "proofagent.release/v2", "the approval is in an older format than the receipt")
             box["rel"] = rel
             need((p["id"], p["version"]) == (p["body"]["id"], p["body"]["version"]), "policy version is misstated")
+            if "key_service" in rel["components"]:  # older receipts were signed by the agent itself
+                want, got = rel["components"]["key_service"], r.get("signer") or {}
+                need((got.get("version"), got.get("sha256")) == (want["version"], want["sha256"]), "it wasn't signed through the approved key service")
             pairs = [("agent build", build, rel["components"]["build"]), ("policy", p, rel["policies"].get(p["id"])),
                      ("answerer", r["agent"]["brain"], rel["components"]["answerer"]),
                      ("redactor", r["redactor"], rel["components"]["redactor"]),
@@ -221,6 +224,17 @@ def verify(envelope: dict, trust: dict, question: str | None = None, salt: str |
         if check("tools", "Live data is signed by its source", tools):
             check("grounded", "Claims match their sources", grounded)
             check("policy", "Freshness and answer policy was followed", policy)
+
+    try:
+        envs = [envelope, r["release"], r["corpus"]["index"], r["corpus"]["head"], *(t["attestation"] for t in r["evidence"]["tools"])]
+        old = [k for e in envs for s in e["signatures"] if (k := trust["keys"].get(s["keyid"], {})).get("retired_at")]
+    except (KeyError, TypeError, AttributeError):
+        old = []  # malformed: the checks above have already failed it
+    if old:
+        def retired():
+            need(all(_time(r["issued_at"]) < _time(k["retired_at"]) for k in old), "signed with a key after it was retired")
+            return NOTE, "signed with keys that have since been retired"
+        check("keys", "Keys were in use at the time", retired)
 
     if question is not None and salt is not None:
         check("question", "Your question is the one asked", lambda: need(

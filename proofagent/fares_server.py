@@ -1,11 +1,9 @@
 """MCP server for live fares and flight status, backed by SQLite.
 
-It signs every result with its own key. The agent passes that attestation through
-untouched, so it cannot invent a price or alter one without breaking the signature.
-Run on its own:  python -m proofagent.fares_server
+It runs inside the key service, does the lookup itself and signs the result. The agent passes
+that attestation through untouched, so it cannot invent a price or alter one.
 """
 import json
-import os
 import random
 import sqlite3
 import time
@@ -16,7 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from .corpus import now_iso
 from .crypto import Signer, sha256
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 TICK_S = 15  # prices move every 15 seconds
 AIRPORTS = {"BOS": "Boston", "JFK": "New York", "ORD": "Chicago", "SFO": "San Francisco",
             "LIS": "Lisbon", "DUB": "Dublin", "KEF": "Reykjavik"}
@@ -100,7 +98,3 @@ def build_server(signer: Signer) -> MCPServer:
         return attest("get_flight_status", {"flight": f}, request_id, result)
 
     return server
-
-
-if __name__ == "__main__":
-    build_server(Signer.load("fares", Path(os.environ["PROOFAGENT_KEYS"]))).run("stdio")

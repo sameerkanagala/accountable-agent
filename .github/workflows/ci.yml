@@ -44,17 +44,28 @@ jobs:
           python-version: "3.13"
       - name: Build the image Railway will build
         run: docker build --tag proof-agent:ci .
-      - name: Start it
+      - name: Start the key service and the agent as two containers
         run: |
-          docker run --detach --name app --publish 8000:8000 \
+          KEEPER_TOKEN="$(openssl rand -hex 32)"
+          echo "::add-mask::$KEEPER_TOKEN"
+          docker network create private
+          docker run --detach --name keeper --network private \
+            --env KEEPER_TOKEN="$KEEPER_TOKEN" --env PORT=8080 --env SOURCE_COMMIT="$GITHUB_SHA" \
+            proof-agent:ci python -m proofagent.cli keeper
+          docker run --detach --name app --network private --publish 8000:8000 \
+            --env KEEPER_URL=http://keeper:8080 --env KEEPER_TOKEN="$KEEPER_TOKEN" \
             --env SECURE_COOKIE=0 --env SOURCE_COMMIT="$GITHUB_SHA" proof-agent:ci
       - name: Ask questions and verify the receipts
         run: |
           pip install "$(grep '^cryptography==' requirements.txt)"
           python ci/check_site.py http://127.0.0.1:8000 --commit "$GITHUB_SHA"
+      - name: The agent's container holds no keys
+        run: |
+          docker exec keeper sh -c 'ls /keys/*.pem'
+          if docker exec app sh -c 'ls /keys/*.pem' 2>/dev/null; then echo "Keys found in the agent's container"; exit 1; fi
       - name: Container logs
         if: always()
-        run: docker logs app || true
+        run: docker logs keeper; docker logs app
       - name: SBOM (SPDX)
         uses: anchore/sbom-action@cbc38865ddc58538a945a03d89c790e960422bf2 # v0.24.4
         with:

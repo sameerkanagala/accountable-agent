@@ -5,8 +5,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 RUN useradd app && mkdir -p /keys && chown -R app /app /keys
 USER app
-# Mount /keys as a volume. If it is lost, new keys are made and old receipts stop verifying.
 ENV PROOFAGENT_KEYS=/keys SECURE_COOKIE=1
-# Demo shortcut: `setup` keeps existing keys and approves whatever build was just deployed.
-# In production, CI signs the release and the agent never holds that key.
-CMD ["sh", "-c", "python -m proofagent.cli setup && exec python -m proofagent.cli serve --host 0.0.0.0 --port ${PORT:-8000}"]
+# The same image runs either service:
+#   agent        (default)  set KEEPER_URL and KEEPER_TOKEN. Holds no keys and needs no volume.
+#   key service  python -m proofagent.cli keeper   set KEEPER_TOKEN and mount a volume at /keys.
+# Without KEEPER_URL the agent starts its own key service beside it: simple, but both share one container.
+CMD ["python", "-m", "proofagent.cli", "serve", "--host", "0.0.0.0"]

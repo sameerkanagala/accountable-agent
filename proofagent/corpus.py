@@ -1,11 +1,12 @@
-"""Versioned corpus, signed snapshots, and a private ephemeral workspace per visitor.
+"""Versioned corpus, snapshots, and a private ephemeral workspace per visitor.
 
 Two pointers matter:
   head   what is published right now
   index  what retrieval can actually see
 Publishing moves `head` at once. `index` follows after a delay, like a real embedding job.
-Both are signed manifests, so a receipt can prove whether the index was behind.
+Both are manifests signed by the key service, so a receipt can prove whether the index was behind.
 """
+import copy
 import re
 import time
 from dataclasses import dataclass, replace
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .crypto import Signer, canon, merkle, sha256
+from .crypto import canon, merkle, sha256
 
 _SECTION = re.compile(r"^## (?P<title>.+?) \{#(?P<id>[a-z0-9-]+)\}\n(?P<text>.*?)(?=^## |\Z)", re.M | re.S)
 
@@ -70,28 +71,34 @@ def parse(path: Path) -> DocVersion:
 
 
 class Snapshot:
-    """An immutable set of document versions, with a signed Merkle root over every section."""
+    """A set of document versions with a Merkle root over every section.
 
-    def __init__(self, docs: dict[str, DocVersion], signer: Signer, published_at: float,
+    It holds no key. `envelope` is filled in once the key service has signed `statement()`.
+    """
+
+    def __init__(self, docs: dict[str, DocVersion], published_at: float,
                  version: int, edit: int = 0, based_on: str | None = None):
         self.version, self.edit = version, edit
         self.docs = docs
         self.sections = [(d, s) for _, d in sorted(docs.items()) for s in d.sections]
         self.leaves = [self.leaf(d, s) for d, s in self.sections]
-        root, self.proofs = merkle([canon(x) for x in self.leaves])
-        self.sandbox = signer.role == "sandbox"
-        self.envelope = signer.sign("snapshot", {
+        self.root, self.proofs = merkle([canon(x) for x in self.leaves])
+        self.sandbox = edit > 0
+        self.based_on, self.published_at = based_on, published_at
+        self.envelope: dict | None = None
+
+    def statement(self) -> dict:
+        return {
             "schema": "proofagent.snapshot/v2",
             # Rulebook version: goes up by one with every document version that takes effect.
             # `edit` counts a visitor's private changes on top of it; `based_on` is the official root.
-            "version": version, "edit": edit, "based_on": based_on,
-            "scope": signer.role,
-            "root": root,
+            "version": self.version, "edit": self.edit, "based_on": self.based_on,
+            "scope": "sandbox" if self.sandbox else "corpus",
+            "root": self.root,
             "leaf_count": len(self.leaves),
-            "docs": {k: {"version": d.version, "sha256": d.sha256} for k, d in sorted(docs.items())},
-            "published_at": now_iso(published_at),
-        })
-        self.root = root
+            "docs": {k: {"version": d.version, "sha256": d.sha256} for k, d in sorted(self.docs.items())},
+            "published_at": now_iso(self.published_at),
+        }
 
     @staticmethod
     def leaf(d: DocVersion, s: Section) -> dict:
@@ -102,7 +109,7 @@ class Snapshot:
 class Corpus:
     """The official corpus on disk. Read-only at runtime and shared by every visitor."""
 
-    def __init__(self, root: Path, signer: Signer, embedder, lock: dict | None = None):
+    def __init__(self, root: Path, embedder, lock: dict | None = None):
         self.versions: dict[str, list[DocVersion]] = {}
         for path in sorted(root.glob("*/v*.md")):
             v = parse(path)
@@ -117,7 +124,7 @@ class Corpus:
         gone = [k for k in lock or {} if not k.startswith("rulebook@") and k not in have]
         if gone:
             raise ValueError(f"Released versions are missing from the corpus: {', '.join(gone)}")
-        self.signer, self.embedder = signer, embedder
+        self.embedder = embedder
         self.vector = lru_cache(maxsize=4096)(lambda text: embedder.encode([text])[0])
 
         for e in self.editions():
@@ -147,7 +154,7 @@ class Corpus:
             if v.doc not in docs or v.version > docs[v.doc].version:
                 docs = {**docs, v.doc: v}
             out.append({"version": len(out) + 1, "effective_from": v.effective_from, "change": v,
-                        "snapshot": Snapshot(docs, self.signer, time.time(), len(out) + 1)})
+                        "snapshot": Snapshot(docs, time.time(), len(out) + 1)})
         return out
 
     def planned(self) -> list[DocVersion]:
@@ -166,16 +173,24 @@ class Workspace:
     MAX_TEXT = 700
     KEEP_VERSIONS = 5
 
-    def __init__(self, corpus: Corpus, sandbox_signer: Signer, index_lag_s: float = 20.0):
-        self.corpus, self._signer, self.lag = corpus, sandbox_signer, index_lag_s
+    def __init__(self, corpus: Corpus, index_lag_s: float = 20.0):
+        self.corpus, self.lag = corpus, index_lag_s
         self.reset()
 
     def reset(self):
         self.edits = 0
+        self.applied: list[str] = []  # ids of the prepared changes, in order: all the key service is told
         self.history: dict[str, list[DocVersion]] = {}
         self._own: dict[str, DocVersion] = {}
         self._head = self._index = None
         self._index_due: float | None = None
+
+    def clone(self) -> "Workspace":
+        """A copy to try a change on. The original stays as it was if the key service won't sign it."""
+        c = copy.copy(self)
+        c.applied, c._own = list(self.applied), dict(self._own)
+        c.history = {k: list(v) for k, v in self.history.items()}
+        return c
 
     # -- pointers ---------------------------------------------------------------
     @property
@@ -225,10 +240,9 @@ class Workspace:
                       sections=tuple(replace(s, text=text) if s.id == section else s for s in current.sections))
         self._own[doc] = new
         self.history[doc] = (self.history.get(doc, []) + [new])[-self.KEEP_VERSIONS:]
-        # Any snapshot containing a simulated change is signed with the sandbox key, never the corpus key.
         self._index = before
         base = self.corpus.active()
-        self._head = Snapshot({**base.docs, **self._own}, self._signer, time.time(),
+        self._head = Snapshot({**base.docs, **self._own}, time.time(),
                               base.version, self.edits + 1, base.root)
         if self._index_due is None:
             self._index_due = time.time() + self.lag

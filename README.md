@@ -4,7 +4,7 @@
 
 Everyone is building agents. Very few can show why you should believe the answer. This is a small, complete example of one that can.
 
-**[Try the live demo](https://proof-agent-production.up.railway.app)**. No sign-up. It's a help assistant for a fictional airline.
+**[Try the live demo](https://accountable-agent-production.up.railway.app)**. No sign-up. It's a help assistant for a fictional airline.
 
 <img src="docs/lineage.png" width="560" alt="An answer the agent refused to give because its search index was out of date, with a graph showing everything that led to that decision">
 
@@ -24,7 +24,7 @@ Everyone is building agents. Very few can show why you should believe the answer
 - **It knows when it's out of date.** It compares what search can see with what has been published, and follows a policy you choose: hold the answer, re-read first, or answer anyway and mark it outdated.
 - **It refuses with evidence too.** "I can't answer that" comes with the same proof as an answer.
 - **It can be checked without trusting it.** Each answer has a signed receipt. Your browser verifies it, or you can use one small script with no access to the agent.
-- **Its sources sign for themselves.** Rules and live data are signed with their own keys, so even a stolen agent key can't invent a price.
+- **The agent can't vouch for itself.** It holds no keys. A separate key service looks up prices and builds the rulebook itself, checks every answer with an independent verifier, and only then signs it.
 
 ## How it works
 
@@ -38,7 +38,7 @@ flowchart LR
   G[Git commit] --> A[Agent build] --> V{Release<br>approved}
   P[Policy] --> V
   V --> C
-  C --> N[Answer, or a refusal] --> T[Signed receipt]
+  C --> N[Answer, or a refusal] --> K{Key service<br>checks again} --> T[Signed receipt]
 ```
 
 It works offline with no AI model: a small rules engine finds and quotes the right rule. Give it an API key and Claude does the looking up and writing instead, through exactly the same checks. The model is never trusted: it proposes statements, and the checks decide what gets out.
@@ -54,9 +54,10 @@ git clone https://github.com/sameerkanagala/accountable-agent.git
 cd accountable-agent
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-python -m proofagent.cli setup      # creates keys and approves this build
 python -m proofagent.cli serve      # http://127.0.0.1:8000
 ```
+
+That starts the agent and, beside it, its key service. The first run creates the keys.
 
 To use Claude, set `ANTHROPIC_API_KEY` before `serve`. That path is only tested with a stand-in model so far, so treat it as experimental.
 
@@ -68,7 +69,7 @@ Download a receipt from the demo, then:
 
 ```
 pip install cryptography
-curl -o trust.json https://proof-agent-production.up.railway.app/.well-known/proof-agent-trust.json
+curl -o trust.json https://accountable-agent-production.up.railway.app/.well-known/proof-agent-trust.json
 python proofagent/verify.py receipt.json --trust trust.json
 ```
 
@@ -84,12 +85,13 @@ python proofagent/verify.py receipt.json --trust trust.json
 | The rule changes visitors can simulate | `proofagent/changes.json` |
 | What counts as personal data | `proofagent/redact.py` |
 
-Then run `setup` again. Until you do, new receipts fail the "Build and policy were approved" check. That's the point of it.
+After changing the documents, run `python -m proofagent.cli setup` and commit `corpus.lock.json`. For everything else, just restart.
 
 ## What it doesn't prove
 
 - **That an answer is right.** It proves where the answer came from. The checks cover quotes, figures and freshness, not whether the best rule was picked or a summary is fair.
-- **What code really ran.** The agent reports its own build, and in this demo the server approves its own release at start-up. Signing releases in CI is the next step.
+- **What code really ran.** The agent reports its own build. The key service approves only the code it has itself, but both are deployed from the same place. Signing releases in CI is the next step.
+- **That whoever runs it is honest.** Separate services stop a hacked agent. They don't stop an owner who controls both.
 - **Exactly when it was signed.** The time comes from the server's own clock.
 - **That all personal data was removed.** The redactor matches patterns. The demo lists what it catches and what it misses.
 

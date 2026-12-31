@@ -1,67 +1,24 @@
-"""The agent: redact, look up, propose, gate, sign."""
-import json
+"""The agent: redact, look up, propose, gate, then ask the key service to check and sign."""
 import os
 import re
 import secrets
-import sys
 import time
 import uuid
-from contextlib import AsyncExitStack
 from datetime import datetime
-from pathlib import Path
 
-from mcp import Client, StdioServerParameters
-
-from . import __version__, brains, fares_server, redact
-from .corpus import Corpus, Snapshot, Workspace, now_iso
-from .crypto import Signer, canon, ensure_keys, open_unverified, sha256
+from . import brains, changes, redact
+from .corpus import Corpus, DocVersion, Snapshot, Workspace, now_iso
+from .crypto import canon, open_unverified, sha256
 from .embed import Embedder
+from .keeper_client import KeeperClient, KeeperRefused, KeeperUnavailable
+from .release import ROOT, build_digest, load_lock, load_policies
 
-ROOT = Path(__file__).resolve().parent.parent
 TOOLS = {"get_fares": {"origin", "destination"}, "get_flight_status": {"flight"}}
 _NUM = re.compile(r"\d+(?:\.\d+)?")
 
 
 def numbers(text: str) -> set[str]:
     return set(_NUM.findall(re.sub(r"(?<=\d),(?=\d{3})", "", text)))
-
-
-def source_commit() -> str | None:
-    """The Git commit the host says it deployed. Railway sets the first name; set the second elsewhere."""
-    commit = os.environ.get("RAILWAY_GIT_COMMIT_SHA") or os.environ.get("SOURCE_COMMIT") or ""
-    return commit if re.fullmatch(r"[0-9a-f]{40}", commit) else None
-
-
-def build_digest() -> dict:
-    """Hash of the code that is actually running, plus the pinned dependency list."""
-    pkg = Path(__file__).parent
-    files = sorted([*pkg.glob("*.py"), *pkg.glob("*.json"), *pkg.glob("static/*.*")]) + [ROOT / "requirements.txt"]
-    manifest = {str(p.relative_to(ROOT)): sha256(p.read_bytes()) for p in files}
-    return {"name": "proof-agent", "version": __version__, "sha256": sha256(canon(manifest)), "commit": source_commit()}
-
-
-def load_policies() -> dict[str, dict]:
-    ps = [json.loads(p.read_text()) for p in sorted((ROOT / "policies").glob("*.json"))]
-    return {p["id"]: p for p in ps}
-
-
-def pick(identity: dict) -> dict:
-    return {k: identity[k] for k in ("version", "sha256")}
-
-
-def release_statement(policies: dict, embedder, lock: dict) -> dict:
-    return {
-        "schema": "proofagent.release/v2",
-        "components": {
-            "build": {**pick(build_digest()), "commit": source_commit()},
-            "answerer": {"version": brains.VERSION, "sha256": brains.SOURCE_SHA256},
-            "redactor": pick(redact.identity()),
-            "embedder": {"version": embedder.version, "sha256": embedder.sha256},
-            "live_data_server": {"version": fares_server.VERSION, "sha256": sha256(Path(fares_server.__file__).read_bytes())},
-        },
-        "policies": {k: {"version": p["version"], "sha256": sha256(canon(p))} for k, p in policies.items()},
-        "corpus_lock_sha256": sha256(canon(lock)),
-    }
 
 
 def stale_docs(index: Snapshot, head: Snapshot) -> list[dict]:
@@ -72,8 +29,8 @@ def stale_docs(index: Snapshot, head: Snapshot) -> list[dict]:
 class Toolbox:
     """Everything a brain can touch. Records each lookup so it ends up in the receipt."""
 
-    def __init__(self, ws: Workspace, index: Snapshot, policy: dict, fares, receipt_id: str):
-        self.ws, self.index, self.policy, self.fares, self.receipt_id = ws, index, policy, fares, receipt_id
+    def __init__(self, ws: Workspace, index: Snapshot, policy: dict, keeper, receipt_id: str):
+        self.ws, self.index, self.policy, self.keeper, self.receipt_id = ws, index, policy, keeper, receipt_id
         self.searches: list[dict] = []
         self.sections: dict[str, dict] = {}
         self.tools: dict[str, dict] = {}
@@ -97,10 +54,7 @@ class Toolbox:
     async def call(self, tool: str, args: dict) -> dict:
         if tool not in TOOLS or set(args) != TOOLS[tool]:
             raise ValueError(f"Unknown tool or arguments: {tool}")
-        reply = await self.fares.call_tool(tool, {**args, "request_id": self.receipt_id}, read_timeout_seconds=10)
-        if reply.is_error:
-            raise ValueError("The live data service returned an error.")
-        envelope = json.loads(reply.content[0].text)
+        envelope = await self.keeper.live(tool, {**args, "request_id": self.receipt_id})
         ref = f"T{len(self.tools) + 1}"
         self.tools[ref] = envelope
         return {"ref": ref, "result": open_unverified(envelope)["result"]}
@@ -113,48 +67,55 @@ class Toolbox:
 
 
 class Agent:
-    def __init__(self, keys_dir: Path, brain=None, embedder=None):
-        self.keys_dir = Path(keys_dir)
-        self.trust = ensure_keys(self.keys_dir)
-        self.signer = Signer.load("agent", self.keys_dir)
-        self.sandbox_signer = Signer.load("sandbox", self.keys_dir)
+    """Holds no keys. Everything that needs a signature goes to the key service, which checks it first."""
+
+    def __init__(self, keeper: KeeperClient, brain=None, embedder=None):
+        self.keeper = keeper
         self.embedder = embedder or Embedder()
-        lock_file = ROOT / "corpus.lock.json"
-        lock = json.loads(lock_file.read_text()) if lock_file.exists() else None
-        self.corpus = Corpus(ROOT / "corpus", Signer.load("corpus", self.keys_dir), self.embedder, lock)
+        self.corpus = Corpus(ROOT / "corpus", self.embedder, load_lock())
         self.policies = load_policies()
         self.build, self.redactor = build_digest(), redact.identity()
-        rel = self.keys_dir / "release.json"
-        self.release = json.loads(rel.read_text()) if rel.exists() else None
         if brain is None:
             brain = brains.ClaudeBrain() if os.environ.get("ANTHROPIC_API_KEY") else brains.RulesBrain(self.embedder)
-        self.brain, self.fares = brain, None
+        self.brain = brain
+        self.trust = self.release = self.signer = None
 
-    def sign_release(self):
-        """In production this runs in CI with a key the agent process never sees."""
-        lock = self.corpus.lock()
-        (ROOT / "corpus.lock.json").write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n")
-        self.release = Signer.load("release", self.keys_dir).sign(
-            "release", release_statement(self.policies, self.embedder, lock))
-        (self.keys_dir / "release.json").write_text(json.dumps(self.release, indent=2))
+    async def refresh(self):
+        """Make sure we hold an approval for this build, and a signature for today's official rulebook."""
+        if self.release is None or not self._approved():
+            who = await self.keeper.identity()
+            self.trust, self.release, self.signer = who["trust"], who["release"], who["service"]
+            if not self._approved():
+                raise KeeperUnavailable("The key service hasn't approved this version of the agent yet.")
+        official = self.corpus.active()
+        if official.envelope is None:
+            official.envelope = await self._signed(official, [])
 
-    async def __aenter__(self):
-        self._stack = AsyncExitStack()
-        env = {**os.environ, "PROOFAGENT_KEYS": str(self.keys_dir.resolve())}
-        env.pop("ANTHROPIC_API_KEY", None)
-        self.fares = await self._stack.enter_async_context(Client(StdioServerParameters(
-            command=sys.executable, args=["-m", "proofagent.fares_server"], env=env, cwd=str(ROOT))))
-        return self
+    def _approved(self) -> bool:
+        want = open_unverified(self.release)["components"]["build"]
+        return (want["sha256"], want.get("commit")) == (self.build["sha256"], self.build["commit"])
 
-    async def __aexit__(self, *exc):
-        await self._stack.aclose()
+    async def _signed(self, snap: Snapshot, applied: list[str]) -> dict:
+        envelope = await self.keeper.rulebook(applied)
+        if open_unverified(envelope)["root"] != snap.root:
+            raise KeeperUnavailable("The key service has a different rulebook. Undo your changes and try again.")
+        return envelope
 
     def workspace(self, **kw) -> Workspace:
-        return Workspace(self.corpus, self.sandbox_signer, **kw)
+        return Workspace(self.corpus, **kw)
+
+    async def publish(self, ws: Workspace, change: str, option: str) -> tuple[Workspace, DocVersion]:
+        """Apply one prepared change. Returns a new workspace; the old one is untouched if signing fails."""
+        await self.refresh()
+        trial = ws.clone()
+        new, _ = changes.publish(trial, change, option)
+        trial.head.envelope = await self._signed(trial.head, trial.applied)
+        return trial, new
 
     # -- the main path ----------------------------------------------------------
     async def ask(self, question: str, ws: Workspace, policy_id: str = "hold",
                   seq: int = 1, prev: str | None = None) -> dict:
+        await self.refresh()
         policy = self.policies[policy_id]
         receipt_id, salt = str(uuid.uuid4()), secrets.token_hex(16)
         clean, redacted = redact.redact(question)
@@ -165,7 +126,7 @@ class Agent:
             caught_up = True
 
         index = ws.index  # pinned: every lookup in this answer uses the same snapshot
-        box = Toolbox(ws, index, policy, self.fares, receipt_id)
+        box = Toolbox(ws, index, policy, self.keeper, receipt_id)
         claims = await self.brain.run(clean, box)
         head = ws.head  # read last, so a change made while we were thinking still counts
         issued = time.time()
@@ -198,8 +159,12 @@ class Agent:
             "embedder": {"name": self.embedder.name, "version": self.embedder.version, "sha256": self.embedder.sha256},
             "agent": {"build": self.build, "brain": self.brain.identity},
             "release": self.release,
+            "signer": self.signer,
         }
-        envelope = self.signer.sign("receipt", receipt)
+        # The key service runs the independent verifier on this and refuses to sign anything that fails.
+        envelope = await self.keeper.receipt(receipt)
+        if open_unverified(envelope) != receipt:
+            raise KeeperRefused("The key service signed something other than this receipt.")
         return {"envelope": envelope, "receipt": receipt, "salt": salt,
                 "hash": sha256(canon(receipt))}
 

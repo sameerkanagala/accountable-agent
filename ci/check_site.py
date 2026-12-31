@@ -5,6 +5,7 @@
 Uses the standalone verifier only. Everything it does happens in its own throwaway session.
 """
 import argparse
+import base64
 import http.cookiejar
 import json
 import sys
@@ -55,9 +56,21 @@ def main():
     a = ap.parse_args()
     site = Site(a.url)
     state = site.wait(a.wait)
-    trust = site.call("/.well-known/proof-agent-trust.json")
 
-    out = site.call("/api/ask", {"question": QUESTION, "policy": "hold"})
+    # The two services deploy separately, so the new commit can take a while to appear.
+    end = time.time() + a.wait
+    while True:
+        try:
+            out = site.call("/api/ask", {"question": QUESTION, "policy": "hold"})
+            running = json.loads(base64.b64decode(out["envelope"]["payload"]))["agent"]["build"].get("commit")
+            if not a.commit or running == a.commit or time.time() > end:
+                break
+        except urllib.error.HTTPError as e:
+            if e.code not in (410, 502, 503) or time.time() > end:
+                raise
+        time.sleep(10)
+        site.wait(a.wait)
+    trust = site.call("/.well-known/proof-agent-trust.json")
     res = verify(out["envelope"], trust, out["question"], out["salt"])
     print(report(res) + "\n")
     expect(res["verified"] and res["receipt"]["outcome"] == "answered", "an answer from rules and live data verifies")
