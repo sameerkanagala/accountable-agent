@@ -1,4 +1,4 @@
-import { el, hash, lineage, openDocument, openPolicy, openRedactor, openRulebook } from './lineage.js';
+import { el, hash, kindList, lineage, openDocument, openPolicy, openRedactor, openRulebook } from './lineage.js';
 import { VERSION, b64, bookName, canon, checkRulebook, payloadOf, receiptHash, sha, supported, toBytes, verify } from './verify.js';
 
 const $ = id => document.getElementById(id);
@@ -99,7 +99,7 @@ function drawChanges() {
     const row = el('article', { className: 'change' }, el('p', {}, el('strong', { textContent: c.label }), ` Now: ${c.now.label}`),
       el('div', { className: 'tools' }, ...c.options.map(o => { const b = pick(o); b.setAttribute('aria-expanded', picked === o); return b; })));
     if (picked) {
-      const msg = el('small', { textContent: left ? `${left} of your changes left` : 'No changes left. Undo them to start again.' });
+      const msg = el('small', { textContent: left ? `You can publish ${left} more ${left === 1 ? 'change' : 'changes'} this visit` : 'You\'ve used all your changes for this visit. Undo them to start again.' });
       const go = el('button', { className: 'primary', textContent: 'Publish this change', disabled: !left });
       go.onclick = async () => {
         go.disabled = true; $('notice').textContent = '';
@@ -185,7 +185,7 @@ async function explanation(env, r, salt) {
       ['Receipt hash ', hash(await receiptHash(env))], `Number ${r.seq} in your session${r.prev ? ', linked to the one before it by hash' : ''}.`)),
     tag('release', part('', 'Build and policy were approved', 'The build and the policy are separate, and each has its own hash. The release process signs one list containing both. This receipt was compared with that list.',
       ['Agent build ', r.agent.build.version, ' ', hash(r.agent.build.sha256)], [`Policy “${p.label}” v${p.version} `, hash(r.policy.sha256)],
-      'In this demo the server approves itself at start-up. In production that step belongs in a separate build system.')),
+      'The key service signs that list from its own copy of the code, so the agent can\'t approve itself. In production, a build system would sign it.')),
     tag('rulebook', part('', 'Rulebook is signed', 'All the policy documents together form one numbered rulebook, signed as a whole. Its hash covers the text of every section.',
       ['Searched ', bookName(idx), ' ', hash(idx.root)], ['Latest published was ', bookName(head), ' ', hash(head.root)],
       r.scope === 'sandbox' ? 'The version with your change is signed with the sandbox key, so the receipt is marked as not official.' : 'Signed with the official rulebook key.')),
@@ -216,6 +216,25 @@ async function explanation(env, r, salt) {
     el('details', {}, el('summary', { textContent: 'Full receipt as JSON' }), el('pre', { textContent: JSON.stringify(r, null, 2), tabIndex: 0 })));
 }
 
+// About and How it works share the page with the assistant, so opening one never loses an answer.
+const TITLE = document.title, VIEWS = ['how-it-works', 'about'];
+let showing = null;
+function route() {
+  const name = location.hash.slice(1), view = VIEWS.includes(name) ? name : null;
+  $('assistant').hidden = $('intro').hidden = !!view;
+  for (const v of VIEWS) $(`view-${v}`).hidden = v !== view;
+  for (const a of document.querySelectorAll('nav a')) { if (a.hash === `#${view}`) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
+  document.title = view ? `${$(`view-${view}`).querySelector('h2').textContent} | ${TITLE}` : TITLE;
+  if (view) { scrollTo(0, 0); $(`view-${view}`).querySelector('h2').focus({ preventScroll: true }); }
+  else if (name && showing) document.getElementById(name)?.scrollIntoView();
+  else if (showing) scrollTo(0, 0);
+  showing = view;
+}
+addEventListener('hashchange', route); route();
+$('kinds').append(...kindList());
+for (const b of document.querySelectorAll('[data-go]')) b.onclick = () => { location.hash = b.dataset.go; };
+for (const b of document.querySelectorAll('[data-ask]')) b.onclick = () => { location.hash = ''; ask(b.dataset.ask); };
+
 $('ask').onsubmit = e => { e.preventDefault(); ask($('q').value); };
 $('samples').append(...SAMPLES.map(s => el('button', { type: 'button', textContent: s, onclick: () => ask(s) })));
 $('reset').onclick = () => api('/api/reset', {}).then(s => { open = lastQuestion = null; setState(s, true, true); }).catch(fail);
@@ -230,6 +249,10 @@ try {
   if (oneVersion) $('policyname').textContent = `Freshness policy v${s.policies[0].version}`;
   $('policies').append(...s.policies.map(p => el('label', {}, el('input', { type: 'radio', name: 'policy', value: p.id, checked: p.id === 'hold' }),
     el('span', {}, el('strong', { textContent: p.label }), oneVersion ? ' ' : ` v${p.version} `, hash(p.sha256), el('small', {}, p.summary + ' ', el('button', { type: 'button', className: 'link', textContent: 'Read the policy', onclick: e => { e.preventDefault(); openPolicy(policyBody(p), p.sha256); } }))))));
+  document.querySelector('[data-fill=lag]').textContent = s.lag;
+  document.querySelector('[data-fill=idle]').textContent = s.idle_minutes;
+  $('aboutpii').onclick = () => openRedactor(s.redactor);
+  if (s.source_url) { $('sourcelink').href = s.source_url; $('source').hidden = false; }
   $('livelimit').textContent = s.policies[0].freshness.max_tool_age_s;
   setState(s);
 } catch (e) { fail(e); }

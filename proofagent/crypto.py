@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 # One key per role, so a signature says who vouched for what.
-ROLES = ("agent", "corpus", "sandbox", "fares", "release")
+ROLES = ("receipt", "corpus", "sandbox", "fares", "release")
 
 
 def canon(obj) -> bytes:

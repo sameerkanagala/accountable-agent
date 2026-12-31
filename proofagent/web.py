@@ -23,6 +23,7 @@ from . import changes, redact
 from .agent import Agent
 from .corpus import CorpusError, Workspace
 from .crypto import canon, sha256
+from .keeper_client import KeeperRefused, KeeperUnavailable, connect
 
 KEYS = Path(os.environ.get("PROOFAGENT_KEYS", "keys"))
 LAG_S = float(os.environ.get("INDEX_LAG_S", "20"))
@@ -83,15 +84,19 @@ sessions, all_asks = Sessions(), deque()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    agent = Agent(KEYS)
-    if agent.release is None:
-        agent.sign_release()  # first run of the demo; a real deployment ships a release signed by CI
-    app.state.agent = agent
-    async with agent:
+    async with connect(KEYS) as keeper:
+        app.state.agent = Agent(keeper)
         yield
 
 
 app = FastAPI(title="proof-agent", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.exception_handler(KeeperUnavailable)
+async def no_key_service(_: Request, e: KeeperUnavailable):
+    log.warning("key service: %s", e)
+    return JSONResponse({"detail": "The service that checks and signs answers isn't available right now. "
+                                   "Try again in half a minute."}, 503)
 
 
 @app.middleware("http")
@@ -167,6 +172,7 @@ class Change(BaseModel):
 
 @app.get("/api/state")
 async def state(request: Request, response: Response):
+    await app.state.agent.refresh()
     s = sessions.get(request.cookies.get(COOKIE))
     if not s:
         sid, s = sessions.create(app.state.agent)
@@ -192,7 +198,7 @@ async def change(body: Change, request: Request):
     s = current(request)
     async with s.lock:
         try:
-            new, _ = changes.publish(s.ws, body.change, body.option)
+            s.ws, new = await app.state.agent.publish(s.ws, body.change, body.option)
         except CorpusError as e:
             raise HTTPException(400, str(e)) from None
         return {"version": new.version, "state": view(app.state.agent, s)}
@@ -225,6 +231,11 @@ async def ask(body: Ask, request: Request):
         throttle(all_asks, GLOBAL_ASKS_PER_MIN, "The demo is busy. Try again in a minute.")
         try:
             out = await asyncio.wait_for(agent.ask(question, s.ws, body.policy, s.seq + 1, s.prev), 90)
+        except KeeperUnavailable:
+            raise
+        except KeeperRefused as e:
+            log.error("receipt refused: %s", e)
+            raise HTTPException(502, "That answer failed the independent check, so it wasn't signed or shown.") from None
         except Exception:
             log.exception("ask failed")  # the question itself is not logged
             raise HTTPException(502, "The agent couldn't finish that answer. Try again.") from None
@@ -234,6 +245,7 @@ async def ask(body: Ask, request: Request):
 
 @app.get("/.well-known/proof-agent-trust.json")
 async def trust():
+    await app.state.agent.refresh()
     return app.state.agent.trust
 
 

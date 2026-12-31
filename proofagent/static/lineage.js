@@ -88,6 +88,12 @@ const icon = kind => {
   s.setAttribute('viewBox', '0 0 16 16'); s.setAttribute('class', 'icon'); s.setAttribute('aria-hidden', 'true'); p.setAttribute('d', KINDS[kind][1]); s.append(p); return s;
 };
 
+/** The colour key in plain words, for the How it works page. */
+export const kindList = () => Object.entries({
+  document: 'A rule the airline published, or the whole rulebook.', data: 'A question or a live fact, such as today\'s fare.', code: 'A piece of software that did some of the work.',
+  policy: 'The rules the assistant itself has to follow.', decision: 'A yes or no check. Red means it didn\'t pass.', result: 'What you got: the answer and its receipt.' })
+  .flatMap(([k, text]) => [el('dt', { className: k }, el('span', { className: 'chip' }, icon(k)), KINDS[k][0]), el('dd', { textContent: text })]);
+
 export async function lineage(env, r, titles, redactor, sourceUrl) {
   const idx = payloadOf(r.corpus.index), head = payloadOf(r.corpus.head), p = r.policy.body, b = r.agent, rel = payloadOf(r.release);
   const held = r.outcome === 'withheld', cited = r.evidence.sections, quotes = r.answer.claims.map(c => c.quote).filter(Boolean);
@@ -154,11 +160,11 @@ export async function lineage(env, r, titles, redactor, sourceUrl) {
   const rh0 = await receiptHash(r.release);
   const appr = node('decision', okBuild && okPolicy ? 'Release approved' : 'Release mismatch', { flag: 'Covers build and policy', state: okBuild && okPolicy ? 'yes' : 'no', from: [build, pol], h: rh0, action: 'See what it approved',
     lines: ['The release process signs one list with the hash of the build and the hash of each policy.', `Build: ${okBuild ? 'matches the approved hash' : 'does not match'}.`, `Policy: ${okPolicy ? 'matches the approved hash' : 'does not match'}.`],
-    open: () => show('Release approval', [['Signed by', 'The release key, separate from the agent\'s key'], ['Commit', commit || 'Not recorded']], [
+    open: () => show('Release approval', [['Signed by', 'The release key, which the agent never sees'], ['Commit', commit || 'Not recorded']], [
       el('section', {}, el('h3', { textContent: 'What was approved' }), el('table', {}, el('thead', {}, el('tr', {}, ...['Item', 'Version', 'Approved hash', 'This answer'].map(t => el('th', { textContent: t, scope: 'col' })))),
         el('tbody', {}, ...approved.map(([n, want, got]) => el('tr', {}, el('td', { textContent: n }), el('td', { textContent: want?.version ?? '' }), el('td', {}, want ? hash(want.sha256) : 'Not listed'), el('td', { textContent: !got ? 'Not used' : got.sha256 === want?.sha256 ? 'Matches' : 'Does not match' })))))),
       el('section', {}, el('h3', { textContent: 'How it works' }), el('p', { textContent: 'The build and the policy are changed and hashed separately. A release signs both hashes together. If either one changes afterwards, answers stop matching this list and their receipts fail the check.' })),
-      el('section', {}, el('h3', { textContent: 'In this demo' }), el('p', { textContent: 'The server signs its own release when it starts. In production, a build system such as GitHub Actions would sign it with a key the server never holds.' }))], rh0) });
+      el('section', {}, el('h3', { textContent: 'In this demo' }), el('p', { textContent: 'The key service signs this list when it starts, from its own copy of the code. The agent can\'t approve itself. In production, a build system such as GitHub Actions would sign it.' }))], rh0) });
 
   // What was decided: the policy's gates, grouped into three plain questions
   const got = Object.fromEntries(r.policy.decisions.map(d => [d.rule, d])), best = Math.max(0, ...r.searches.flatMap(s => s.results.map(x => x.score)));
@@ -178,7 +184,9 @@ export async function lineage(env, r, titles, redactor, sourceUrl) {
 
   const ans = node('result', held ? 'Answer held' : 'Answer', { lines: [r.answer.text], h: r.answer.sha256, state: 'end', from: gates, hub: true });
   const rh = await receiptHash(env);
-  const rec = node('result', `Receipt ${r.seq}`, { lines: [`Issued ${new Date(r.issued_at).toLocaleString()}.`, 'One signature covers everything above. Change any of it and the signature breaks.', r.prev ? `Follows receipt ${short(r.prev)}.` : 'Your first receipt.'], h: rh, state: 'end', from: [ans], hub: true });
+  const seal = r.signer && node('decision', 'Checked by the key service', { flag: 'Yes', state: 'yes', hub: true, from: [ans], h: r.signer.sha256,
+    lines: ['A separate service that holds the signing keys. It ran every check again, and would have refused to sign if one had failed.', 'The agent has no keys, so it can\'t sign anything itself.'] });
+  const rec = node('result', `Receipt ${r.seq}`, { lines: [`Issued ${new Date(r.issued_at).toLocaleString()}.`, 'One signature covers everything above. Change any of it and the signature breaks.', r.prev ? `Follows receipt ${short(r.prev)}.` : 'Your first receipt.'], h: rh, state: 'end', from: [seal || ans], hub: true });
 
   // Legend: select a kind to pick it out
   let only = null;
@@ -193,9 +201,9 @@ export async function lineage(env, r, titles, redactor, sourceUrl) {
   sync();
 
   const svg = document.createElementNS(SVG, 'svg'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('class', 'wires');
-  const graph = el('div', { className: 'graph' }, svg,
+  const graph = el('div', { className: 'graph' }, ...[svg,
     el('div', { className: 'lanes' }, lane('What was asked', q, red), Object.assign(lane('What it read', el('div', { className: 'branches' }, ...sources)), { className: 'lane wide' }), lane('What governed it', src, build, pol, appr)),
-    el('div', { className: 'decided' }, el('h4', { textContent: 'What was decided' }), el('div', { className: 'gates' }, ...gates)), ans, rec);
+    el('div', { className: 'decided' }, el('h4', { textContent: 'What was decided' }), el('div', { className: 'gates' }, ...gates)), ans, seal, rec].filter(Boolean));
   draw = () => {
     const box = graph.getBoundingClientRect(); if (!box.width) return;
     const rects = new Map(nodes.map(n => [n, n.getBoundingClientRect()]));

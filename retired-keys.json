@@ -1,0 +1,10 @@
+{
+  "about": "Public keys from when the agent held every key itself. Receipts they signed before retired_at still verify, with a note saying so.",
+  "keys": {
+    "bf097145f3e7b237": {"role": "agent", "alg": "ed25519", "public_key": "hAqk0IKjk27zEod92fltbDwGE9Vo7ix7HQkrM3919v0=", "retired_at": "2027-01-07T00:00:00+00:00"},
+    "8af35a59e8925a63": {"role": "corpus", "alg": "ed25519", "public_key": "amLLJ7xJ6RA4HwvySJEZT1EQAx/fHUwhYZhNIK5bKTM=", "retired_at": "2027-01-07T00:00:00+00:00"},
+    "e7526bdafc4c7156": {"role": "sandbox", "alg": "ed25519", "public_key": "LSUADHFOoOVVzGMioRVjG/WYVq8gsiiTUr4pbW+PmUM=", "retired_at": "2027-01-07T00:00:00+00:00"},
+    "d588187b1e04f596": {"role": "fares", "alg": "ed25519", "public_key": "ceZy76kb29m10lrvtvk0/lgrnR/Z4GsZ2TTyiboRbRs=", "retired_at": "2027-01-07T00:00:00+00:00"},
+    "9e883b2772e03212": {"role": "release", "alg": "ed25519", "public_key": "jfRpNpFFN6KGQNKKvYAKXmOYi8/eu0pMZKwlthYaGfQ=", "retired_at": "2027-01-07T00:00:00+00:00"}
+  }
+}

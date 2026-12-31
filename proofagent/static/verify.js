@@ -7,7 +7,7 @@ const hex = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
 const unhex = h => Uint8Array.from(h.match(/../g) || [], x => parseInt(x, 16));
 const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
 const digest = async u => new Uint8Array(await crypto.subtle.digest('SHA-256', u));
-export const VERSION = '2.1.0';
+export const VERSION = '2.2.0';
 export const sha = async s => hex(await digest(enc.encode(s)));
 export const canon = o => Array.isArray(o) ? `[${o.map(canon)}]` : o && typeof o === 'object'
   ? `{${Object.keys(o).sort().map(k => JSON.stringify(k) + ':' + canon(o[k]))}}` : JSON.stringify(o);
@@ -25,7 +25,7 @@ async function open(env, kind, roles, trust) {
   const msg = cat(enc.encode(`DSSEv1 ${type.length} ${type} ${body.length} `), body);
   for (const s of env.signatures) {
     const key = trust.keys[s.keyid];
-    if (!key || !roles.includes(key.role)) continue;
+    if (!key || key.retired_at || !roles.includes(key.role)) continue; // this page only sees new receipts
     const pub = await crypto.subtle.importKey('raw', unb64(key.public_key), 'Ed25519', false, ['verify']);
     need(await crypto.subtle.verify('Ed25519', pub, unb64(s.sig), msg), 'the contents no longer match the signature');
     return [JSON.parse(dec.decode(body)), key.role];
@@ -44,13 +44,14 @@ export async function verify(env, trust) {
     catch (e) { checks.push({ id, label, status: 'fail', detail: e.message }); return false; }
   };
   let r, idx, head, rel; const live = {};
-  if (await check('receipt', 'Receipt is unaltered', async () => { [r] = await open(env, 'receipt', ['agent'], trust); return ['ok', `sha256 ${short(await receiptHash(env))}`]; })) {
+  if (await check('receipt', 'Receipt is unaltered', async () => { [r] = await open(env, 'receipt', ['receipt', 'agent'], trust); return ['ok', `sha256 ${short(await receiptHash(env))}`]; })) {
     const answered = r.outcome === 'answered', ev = r.evidence;
     await check('release', 'Build and policy were approved', async () => {
       [rel] = await open(r.release, 'release', ['release'], trust);
       need(await sha(canon(r.policy.body)) === r.policy.sha256 && rel.policies[r.policy.id]?.sha256 === r.policy.sha256 && r.policy.version === r.policy.body.version, 'this policy was not approved');
       for (const [name, got] of [['build', r.agent.build], ['answerer', r.agent.brain], ['redactor', r.redactor], ['embedder', r.embedder]])
         need(rel.components[name].sha256 === got.sha256 && rel.components[name].version === got.version, `this ${name} was not approved`);
+      if (rel.components.key_service) need(r.signer?.sha256 === rel.components.key_service.sha256 && r.signer.version === rel.components.key_service.version, 'it was not signed through the approved key service');
       need((rel.components.build.commit ?? null) === (r.agent.build.commit ?? null), 'the build came from a different commit');
       return ['ok', `build ${r.agent.build.version}, policy “${r.policy.body.label}” v${r.policy.version}`];
     });

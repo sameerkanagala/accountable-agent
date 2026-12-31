@@ -9,11 +9,16 @@
 </head>
 <body>
 <header>
-  <h1>Skylark Air Assistant</h1>
+  <div class="topbar">
+    <h1><a href="#">Skylark Air Assistant</a></h1>
+    <nav aria-label="Main"><a href="#how-it-works">How it works</a><a href="#about">About</a></nav>
+  </div>
+  <div id="intro">
   <p>Every answer comes with a signed receipt showing the rules, live data and settings behind it. Skylark is a fictional airline.</p>
   <p class="jump">Answering from <a id="booklink" href="#rulebook">the rulebook</a>. You can open it, or <a href="#simulate">simulate a rule change</a>.</p>
+  </div>
 </header>
-<main>
+<main id="assistant">
   <section class="desk" aria-label="Ask a question">
     <form id="ask">
       <label for="q">Ask about fares, bags, refunds or a flight</label>
@@ -47,6 +52,73 @@
     <div id="docs"></div>
   </section>
 </main>
+
+<article class="view" id="view-how-it-works" hidden>
+  <h2 tabindex="-1">How it works</h2>
+  <p class="lead">Here's what happens between your question and the answer.</p>
+  <ol class="steps">
+    <li><h3>Your personal details come out</h3><p>Things like your email address, phone number and card number are replaced before the assistant does anything else.</p></li>
+    <li><h3>It looks things up</h3><p>It searches the airline's rulebook for the rule that fits your question. For fares and flight status, it asks a separate live system.</p></li>
+    <li><h3>It checks itself</h3><p>Before you see anything, it has to pass three questions. Is this rule really about what you asked? Is it the latest version? Is every statement backed by the source?</p></li>
+    <li><h3>It answers, or tells you why it can't</h3><p>If something doesn't check out, it says so instead of guessing.</p></li>
+    <li><h3>It gets a second opinion, then a receipt</h3><p>A separate service checks everything again. If it agrees, it seals the answer and everything behind it together. The assistant can't make that seal itself. If anyone changes even one character later, the seal breaks.</p></li>
+  </ol>
+
+  <h3>Why an assistant can be out of date</h3>
+  <p>Say the airline lowers a fee this morning. The rule changes straight away, but the assistant's search takes a little time to catch up. Ask in between, and many assistants would confidently tell you the old price.</p>
+  <p>This one compares what it can find with what has actually been published. You choose what it does when they don't match:</p>
+  <dl class="choices">
+    <dt>Hold the answer</dt><dd>It tells you a newer rule exists and waits.</dd>
+    <dt>Re-read first</dt><dd>It catches up, then answers from the new rule.</dd>
+    <dt>Answer anyway</dt><dd>It gives the old answer, and the receipt is clearly marked as outdated.</dd>
+  </dl>
+  <p>Catching up normally takes a fraction of a second. This demo slows it to <span data-fill="lag">20</span> seconds so you can see it happen.</p>
+  <p><button class="primary" type="button" data-go="simulate">Try it: change a rule</button></p>
+
+  <h3>How to read the graph</h3>
+  <p>Under each answer is a picture of everything that led to it. Start at the top and follow the lines down. Click a box to see more. The colors tell you what kind of thing it is:</p>
+  <dl class="kinds" id="kinds"></dl>
+
+  <h3>Words you'll come across</h3>
+  <dl class="words">
+    <dt>Rulebook</dt><dd>All of the airline's policies together, with one version number.</dd>
+    <dt>Version</dt><dd>Rules change over time. Each change gets a new number, and old versions are kept exactly as they were.</dd>
+    <dt>Hash</dt><dd>A fingerprint for a piece of text, like <code>2b8896431a</code>. Change one letter and the fingerprint is completely different, so it's easy to tell whether two copies are the same.</dd>
+    <dt>Signed</dt><dd>Sealed with a digital key only the sender has. Anyone can check the seal, but nobody else can make one.</dd>
+    <dt>Verified</dt><dd>Your own browser checked the seals and fingerprints. You aren't taking the assistant's word for it.</dd>
+  </dl>
+  <p class="end"><a href="#">Back to the assistant</a></p>
+</article>
+
+<article class="view" id="view-about" hidden>
+  <h2 tabindex="-1">About</h2>
+  <p class="lead">An assistant that backs up every answer. And when it can't, it says so.</p>
+  <p>More and more companies answer your questions with an AI assistant. When one tells you a refund costs $90, how do you know where that came from, or whether it's still true? Usually you can't tell.</p>
+  <p>This demo shows it doesn't have to be that way. Every answer here comes with the rule it used, which version of that rule, and proof that nobody has changed it since.</p>
+
+  <h3>Three things to try</h3>
+  <ul class="tries">
+    <li><button class="link" type="button" data-ask="Can I get a refund on a Classic fare?">Ask about a refund</button><span>Then click the rule it used to read the original, with the exact sentence highlighted.</span></li>
+    <li><button class="link" type="button" data-ask="Do you fly to Mars?">Ask something it can't answer</button><span>It won't make something up, and you can see why.</span></li>
+    <li><button class="link" type="button" data-go="simulate">Change a rule</button><span>Then ask about it right away, and watch it notice that it's out of date.</span></li>
+  </ul>
+
+  <h3>What "Verified" means, and what it doesn't</h3>
+  <p>It means the answer hasn't been changed, it came from the sources shown, and the assistant followed its own rules about how fresh they must be.</p>
+  <p>It doesn't promise the answer is right for your situation. The assistant could still pick a rule that isn't the best match, which is why it shows you the one it used.</p>
+  <p>The seal comes from a separate service, so the assistant can't fake one. In this demo, though, the same people run both. A real company would keep them further apart.</p>
+
+  <h3>Is Skylark a real airline?</h3>
+  <p>No. The airline, its rules, its fares and its flights are all made up, so please don't plan a trip with them.</p>
+
+  <h3>Your privacy</h3>
+  <p>There's no account and no tracking. The demo doesn't save your questions or answers. One cookie keeps your visit together, and your visit is cleared after about <span data-fill="idle">20</span> minutes without activity. Any rule you change is changed only for you. Like most websites, the company that hosts it may keep basic connection records.</p>
+  <p>Please don't type real personal details. The assistant removes the common kinds, but it can miss some, and anything it misses would show in your receipt. <button class="link" type="button" id="aboutpii">See what it catches</button></p>
+
+  <h3>Who is it for?</h3>
+  <p>Anyone curious about whether AI answers can be trusted, and anyone building an assistant who wants to see one way to earn that trust. <span id="source" hidden>The project is open source, and you can <a id="sourcelink" rel="noopener">read the code on GitHub</a>.</span></p>
+  <p class="end"><a href="#">Back to the assistant</a></p>
+</article>
 <dialog id="sheet" aria-label="Document"></dialog>
 <script type="module" src="/static/app.js"></script>
 </body>

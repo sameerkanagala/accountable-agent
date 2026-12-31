@@ -74,6 +74,10 @@ def main(url: str):
             snap(page, f"Answer and lineage, {label}")
             page.click("text=Expand all")
             snap(page, f"Lineage expanded, {label}")
+            for title in ("How it works", "About"):
+                page.click(f"nav >> text={title}")
+                page.wait_for_selector(f".view h2:text-is('{title}')")
+                snap(page, f"{title}, {label}")
 
         page = visit(1280, 1000)
         page.click("text=Change to $45")

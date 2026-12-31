@@ -11,18 +11,18 @@ import pytest
 
 import proofagent.agent as agent_mod
 import proofagent.redact as redact_mod
+import proofagent.release as release_mod
 from proofagent import changes
 from proofagent.agent import Agent
 from proofagent.brains import ClaudeBrain
 from proofagent.corpus import Corpus, CorpusError
-from proofagent.crypto import canon, open_unverified
+from proofagent.crypto import Signer, canon, open_unverified
 from proofagent.embed import Embedder
+from proofagent.keeper_client import KeeperClient, KeeperRefused, KeeperUnavailable, connect
 from proofagent.verify import verify, verify_chain, verify_rulebook
 
 pytestmark = pytest.mark.anyio
 REFUND = "Can I get a refund on a Classic fare?"
-NEW = ("Saver fares are not refundable after 24 hours. Classic fares can be refunded for a fee of $45 "
-       "per passenger. Flex fares are fully refundable until departure.")
 
 
 @pytest.fixture(scope="module")
@@ -38,9 +38,11 @@ def embedder():
 @pytest.fixture(scope="module")
 async def agent(tmp_path_factory, embedder):
     from proofagent.brains import RulesBrain
-    a = Agent(tmp_path_factory.mktemp("keys"), brain=RulesBrain(embedder), embedder=embedder)
-    a.sign_release()
-    async with a:
+    keys = tmp_path_factory.mktemp("keys")
+    async with connect(keys) as keeper:  # a real key service, in its own process
+        a = Agent(keeper, brain=RulesBrain(embedder), embedder=embedder)
+        await a.refresh()
+        a.test_keys = keys  # for the tests only: the agent itself never learns where the keys are
         yield a
 
 
@@ -49,10 +51,14 @@ def status(result, cid):
 
 
 def resign(agent, receipt, change):
-    """An attacker who has the agent key but none of the others."""
+    """Someone who stole the receipt key but none of the others."""
     r = copy.deepcopy(receipt)
     change(r)
-    return agent.signer.sign("receipt", r)
+    return Signer.load("receipt", agent.test_keys).sign("receipt", r)
+
+
+async def change(agent, ws, which="classic-refund", option="45"):
+    return (await agent.publish(ws, which, option))[0]
 
 
 async def test_policy_and_live_answers_verify(agent, embedder):
@@ -114,7 +120,8 @@ async def test_index_lag_under_each_policy(agent):
     for policy, outcome, has, behind in (("hold", "withheld", None, True), ("serve", "answered", "$90", True),
                                          ("reread", "answered", "$45", False)):
         ws = agent.workspace(index_lag_s=60)
-        assert ws.publish("fare-rules", "refunds", NEW).version == 3
+        ws, new = await agent.publish(ws, "classic-refund", "45")
+        assert new.version == 3
         out = await agent.ask(REFUND, ws, policy)
         r, res = out["receipt"], verify(out["envelope"], agent.trust)
         assert r["outcome"] == outcome and bool(r["corpus"]["behind"]) == behind
@@ -126,8 +133,7 @@ async def test_index_lag_under_each_policy(agent):
 
 
 async def test_serving_stale_cannot_be_hidden(agent):
-    ws = agent.workspace(index_lag_s=60)
-    ws.publish("fare-rules", "refunds", NEW)
+    ws = await change(agent, agent.workspace(index_lag_s=60))
     r = (await agent.ask(REFUND, ws, "serve"))["receipt"]
 
     def hide(x):
@@ -138,14 +144,13 @@ async def test_serving_stale_cannot_be_hidden(agent):
 
 
 async def test_unrelated_documents_still_answer_during_lag(agent):
-    ws = agent.workspace(index_lag_s=60)
-    ws.publish("fare-rules", "refunds", NEW)
+    ws = await change(agent, agent.workspace(index_lag_s=60))
     assert (await agent.ask("Can I bring my dog?", ws))["receipt"]["outcome"] == "answered"
 
 
 async def test_index_catches_up_and_edits_are_private(agent):
     a, b = agent.workspace(index_lag_s=0.2), agent.workspace()
-    a.publish("fare-rules", "refunds", NEW)
+    a = await change(agent, a)
     time.sleep(0.25)
     assert "$45" in (await agent.ask(REFUND, a))["receipt"]["answer"]["text"]
     other = (await agent.ask(REFUND, b))["receipt"]
@@ -193,7 +198,7 @@ def test_released_version_cannot_be_edited(agent, embedder, tmp_path):
     (tmp_path / "baggage").mkdir()
     (tmp_path / "baggage/v1.md").write_text(src.replace("$35", "$30"))
     with pytest.raises(ValueError, match="Add v2"):
-        Corpus(tmp_path, agent.corpus.signer, embedder, lock)
+        Corpus(tmp_path, embedder, lock)
 
 
 def fake_claude(*turns):
@@ -234,7 +239,7 @@ async def test_rulebook_is_versioned_and_hashes_recompute(agent):
     official = verify_rulebook(bundle(ws), agent.trust)
     assert official["version"] == len(agent.corpus.editions()) and official["edit"] == 0
     assert len({e["snapshot"].root for e in agent.corpus.editions()}) == official["version"]
-    ws.publish("fare-rules", "refunds", NEW)
+    ws = await change(agent, ws)
     edited = verify_rulebook(bundle(ws), agent.trust)
     assert (edited["version"], edited["edit"], edited["based_on"]) == (official["version"], 1, official["root"])
     altered = bundle(ws)
@@ -250,9 +255,9 @@ def test_backdated_change_cannot_rewrite_a_released_rulebook(agent, embedder, tm
     f = tmp_path / "corpus/lounges/v1.md"
     f.write_text(text.format("2025-07-01"))
     with pytest.raises(ValueError, match="later effective_from"):
-        Corpus(tmp_path / "corpus", agent.corpus.signer, embedder, agent.corpus.lock())
+        Corpus(tmp_path / "corpus", embedder, agent.corpus.lock())
     f.write_text(text.format("2026-12-01"))
-    grown = Corpus(tmp_path / "corpus", agent.corpus.signer, embedder, agent.corpus.lock())
+    grown = Corpus(tmp_path / "corpus", embedder, agent.corpus.lock())
     assert grown.active().version == agent.corpus.active().version + 1
 
 
@@ -272,7 +277,7 @@ def test_first_format_receipts_still_verify():
 
 async def test_documents_open_by_version_and_edits_stay_private(agent):
     a, b = agent.workspace(), agent.workspace()
-    a.publish("fare-rules", "refunds", NEW)
+    a = await change(agent, a)
     assert a.document("fare-rules", 1)[1] and a.document("fare-rules", 2)[1]
     mine, official = a.document("fare-rules", 3)
     assert not official and mine.sha256 == open_unverified(a.head.envelope)["docs"]["fare-rules"]["sha256"]
@@ -309,12 +314,12 @@ async def test_every_prepared_change_shows_up_in_its_answer(agent):
             before = (await agent.ask(c["question"], ws))["receipt"]
             offered = next(x for x in changes.available(ws) if x["id"] == c["id"])
             assert offered["now"]["text"] in before["answer"]["text"], c["id"]
-            changes.publish(ws, c["id"], o["id"])
+            ws = await change(agent, ws, c["id"], o["id"])
             assert (await agent.ask(c["question"], ws, "hold"))["receipt"]["withheld_because"] == "index_current"
             out = await agent.ask(c["question"], ws, "reread")
             assert o["text"] in out["receipt"]["answer"]["text"] and out["receipt"]["scope"] == "sandbox"
             assert verify(out["envelope"], agent.trust)["verified"]
-            changes.publish(ws, c["id"], "official")  # and it can be put back
+            ws = await change(agent, ws, c["id"], "official")  # and it can be put back
             assert offered["now"]["text"] in (await agent.ask(c["question"], ws, "reread"))["receipt"]["answer"]["text"]
 
 
@@ -346,13 +351,142 @@ def test_visitors_cannot_put_text_in_the_corpus(tmp_path, monkeypatch):
 async def test_commit_is_recorded_and_covered_by_the_release(tmp_path, embedder, monkeypatch):
     from proofagent.brains import RulesBrain
     monkeypatch.setenv("RAILWAY_GIT_COMMIT_SHA", "a" * 40)
-    a = Agent(tmp_path, brain=RulesBrain(embedder), embedder=embedder)
-    a.sign_release()
-    async with a:
+    async with connect(tmp_path) as keeper:
+        a = Agent(keeper, brain=RulesBrain(embedder), embedder=embedder)
         out = await a.ask(REFUND, a.workspace())
+    a.test_keys = tmp_path
     assert out["receipt"]["agent"]["build"]["commit"] == "a" * 40
     assert verify(out["envelope"], a.trust)["verified"]
     forged = resign(a, out["receipt"], lambda r: r["agent"]["build"].update(commit="b" * 40))
     assert status(verify(forged, a.trust), "release") == "fail"
     monkeypatch.setenv("RAILWAY_GIT_COMMIT_SHA", "not a commit <script>")
-    assert agent_mod.source_commit() is None
+    assert release_mod.source_commit() is None
+
+
+# --- a hacked agent: full control of the agent process, and the token it uses to reach the key service ---
+
+async def refused(agent, receipt, change, why):
+    r = copy.deepcopy(receipt)
+    change(r)
+    with pytest.raises(KeeperRefused, match=why):
+        await agent.keeper.receipt(r)
+
+
+async def test_the_agent_holds_no_keys(agent):
+    out = await agent.ask(REFUND, agent.workspace())
+    pem = b"PRIVATE KEY"
+    seen, todo = set(), [agent, agent.keeper]
+    while todo:  # walk everything the agent can reach from its own objects
+        x = todo.pop()
+        if id(x) in seen:
+            continue
+        seen.add(id(x))
+        assert not isinstance(x, Signer) and not (isinstance(x, bytes) and pem in x)
+        if isinstance(x, dict):
+            todo += x.values()
+        elif isinstance(x, (list, tuple, set)):
+            todo += x
+        elif type(x).__module__.startswith("proofagent"):
+            todo += [v for k, v in vars(x).items() if k != "test_keys"]
+    code = "".join((agent_mod.ROOT / "proofagent" / f).read_text() for f in ("agent.py", "web.py", "brains.py", "keeper_client.py"))
+    assert "Signer" not in code and "private_key" not in code
+    assert verify(out["envelope"], agent.trust)["verified"]
+
+
+async def test_hacked_agent_cannot_get_a_lie_signed(agent):
+    rule = (await agent.ask(REFUND, agent.workspace()))["receipt"]
+    live = (await agent.ask("Fare from Boston to Lisbon", agent.workspace()))["receipt"]
+    older = (await agent.ask("Fare from Boston to Lisbon", agent.workspace()))["receipt"]
+
+    def fake_rule(r):
+        s, a = r["evidence"]["sections"][0], r["answer"]
+        s["text"] = s["text"].replace("$90", "$1")
+        s["leaf"]["sha256"] = agent_mod.sha256(s["text"])
+        for c in a["claims"]:
+            c["text"], c["quote"] = c["text"].replace("$90", "$1"), c["quote"].replace("$90", "$1")
+        a["text"] = " ".join(c["text"] for c in a["claims"])
+        a["sha256"] = agent_mod.sha256(a["text"])
+
+    def fake_price(r):
+        env = r["evidence"]["tools"][0]["attestation"]
+        st = open_unverified(env)
+        st["result"]["fares"][0]["usd"] = 1
+        env["payload"] = base64.b64encode(canon(st)).decode()
+
+    def fake_answer(r):
+        r["answer"]["text"] = "Refunds are free for everyone."
+        r["answer"]["sha256"] = agent_mod.sha256(r["answer"]["text"])
+
+    def weaker_policy(r):
+        r["policy"]["body"]["retrieval"]["min_cosine"] = 0.0
+        r["policy"]["sha256"] = agent_mod.sha256(canon(r["policy"]["body"]))
+
+    def better_score(r):
+        r["evidence"]["sections"][0]["score"] = 0.99
+        r["searches"][0]["results"][0]["score"] = 0.99
+
+    await refused(agent, rule, fake_rule, "not in the signed corpus")
+    await refused(agent, live, fake_price, "does not match its contents")
+    await refused(agent, live, lambda r: r["evidence"].update(tools=older["evidence"]["tools"]), "different answer")
+    await refused(agent, rule, fake_answer, "not made of its claims")
+    await refused(agent, rule, weaker_policy, "policy is not the approved one")
+    await refused(agent, rule, better_score, "does not reproduce")
+    await refused(agent, rule, lambda r: r["agent"]["build"].update(sha256="0" * 64), "build is not the approved one")
+    await refused(agent, rule, lambda r: r.update(issued_at="2026-01-01T00:00:00+00:00"), "time is not now")
+    await refused(agent, rule, lambda r: r["signer"].update(version="9"), "key service")
+    await refused(agent, rule, lambda r: r.clear(), "Not signed")
+    await agent.keeper.receipt(rule)  # and the honest one is signed
+
+
+async def test_hacked_agent_cannot_hide_an_outdated_rule(agent):
+    ws = await change(agent, agent.workspace(index_lag_s=60))
+    stale = (await agent.ask(REFUND, ws, "serve"))["receipt"]
+
+    def hide(r):
+        r["corpus"]["behind"] = []
+        next(d for d in r["policy"]["decisions"] if d["rule"] == "index_current").update({"pass": True})
+    await refused(agent, stale, hide, "misreports")
+
+
+async def test_old_official_rulebook_is_refused(agent, embedder):
+    """Even one that was genuinely signed: it is no longer current."""
+    old = agent.corpus.editions()[-2]["snapshot"]
+    receipt = (await agent.ask("Do you fly to Mars?", agent.workspace()))["receipt"]
+    env = Signer.load("corpus", agent.test_keys).sign("snapshot", old.statement())
+    await refused(agent, receipt, lambda r: r["corpus"].update(index=env, head=env), "no longer current")
+
+
+async def test_key_service_takes_ids_not_words(agent):
+    for applied in (["classic-refund/free"], ["Refunds are free."], ["classic-refund/45"] * 2, ["../../etc/passwd"]):
+        with pytest.raises(KeeperUnavailable, match="400"):
+            await agent.keeper.rulebook(applied)
+    with pytest.raises(KeeperRefused):  # more changes than one visit allows
+        await agent.keeper.rulebook(["classic-refund/45", "classic-refund/official"] * 5)
+    st = open_unverified(await agent.keeper.rulebook(["classic-refund/45"]))
+    assert st["scope"] == "sandbox" and st["based_on"] == agent.corpus.active().root
+
+
+async def test_key_service_needs_the_token(agent):
+    for token in ("", "wrong" * 10):
+        stranger = KeeperClient(agent.keeper.url, token)
+        for ask in (stranger.identity(), stranger.rulebook([]), stranger.live("get_fares", {"origin": "BOS", "destination": "LIS", "request_id": "x"})):
+            with pytest.raises(KeeperUnavailable):
+                await ask
+        await stranger.close()
+
+
+async def test_no_key_service_means_no_answer(agent, embedder):
+    from proofagent.brains import RulesBrain
+    gone = Agent(KeeperClient("http://127.0.0.1:9", "x" * 40), brain=RulesBrain(embedder), embedder=embedder)
+    with pytest.raises(KeeperUnavailable):
+        await gone.ask(REFUND, gone.workspace())
+
+
+def test_retired_keys_only_count_for_old_receipts():
+    old = json.loads((Path(__file__).parent / "receipt_v1.json").read_text())
+    for retired_at, ok in (("2099-01-01T00:00:00+00:00", True), ("2020-01-01T00:00:00+00:00", False)):
+        trust = copy.deepcopy(old["trust"])
+        for k in trust["keys"].values():
+            k["retired_at"] = retired_at
+        res = verify(old["envelope"], trust)
+        assert res["verified"] == ok and status(res, "keys") == ("note" if ok else "fail")
