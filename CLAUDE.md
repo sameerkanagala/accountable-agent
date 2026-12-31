@@ -37,6 +37,7 @@ Built and tested on Python 3.13.
 - Everything in a receipt has a version and a hash. Bump the `VERSION` constant (or policy `version`) when you change that part.
 - Old receipts must keep verifying. For a new receipt format, add a schema version and keep `tests/receipt_v1.json` passing.
 - Text in the page that states a limit must be built from the signed policy, not typed in.
+- `CATCHES` and `MISSES` in `redact.py` are shown to visitors. Update them with the patterns, and bump `VERSION`.
 - Never edit a released `corpus/<doc>/vN.md`; add the next version. `corpus.lock.json` enforces this.
 - Never commit `keys/` or `receipts/`.
 

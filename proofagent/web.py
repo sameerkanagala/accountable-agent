@@ -142,7 +142,7 @@ def view(agent: Agent, s: Session) -> dict:
     editions = agent.corpus.editions()
     return {"docs": docs, "behind": ws.behind(), "index_eta": round(ws.index_eta(), 1), "lag": LAG_S,
             "sandbox": head.sandbox, "edits_left": ws.MAX_EDITS - ws.edits, "max_text": ws.MAX_TEXT,
-            "idle_minutes": round(IDLE_S / 60), "brain": agent.brain.identity,
+            "idle_minutes": round(IDLE_S / 60), "brain": agent.brain.identity, "redactor": redact.describe(),
             "policies": [{**p, "sha256": sha256(canon(p))} for p in agent.policies.values()],
             "rulebook": {
                 "envelope": head.envelope, "searched": {"version": index.version, "edit": index.edit, "root": index.root},

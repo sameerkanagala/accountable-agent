@@ -103,4 +103,4 @@ Settings: `INDEX_LAG_S`, `SESSION_IDLE_S`, `MAX_SESSIONS`, `ASKS_PER_MIN`, `GLOB
 - **When it was signed.** Time comes from the server clock. A trusted timestamp or public transparency log would fix that, and would also expose a whole history being rewritten or its latest receipts being dropped.
 - **Key safety.** All five keys sit in one folder here. In production each belongs to its own service, in a KMS or HSM.
 
-The redactor uses patterns, so it misses PII with no fixed shape, such as most names and addresses. The bundled embedding model is small; the 0.40 cosine limit was set by hand on about 20 questions.
+The PII redactor matches patterns, so it misses anything without a fixed shape, such as a name mentioned in passing. The page lists what the running version catches and misses, by running it on each example. The bundled embedding model is small; the 0.40 cosine limit was set by hand on about 20 questions.

@@ -22,6 +22,7 @@ label[for=q]{display:block;font-weight:700;margin-bottom:8px}
 .row .primary{padding:0 24px;font-size:16px}
 .samples{display:flex;flex-wrap:wrap;gap:6px 18px;margin:12px 0 18px}
 .samples button{border:0;background:none;padding:2px 0;color:var(--blue);text-decoration:underline;text-underline-offset:3px;text-align:left}
+#piinote{font-size:14px;color:var(--soft);margin:10px 0 0}
 fieldset{border:0;padding:0;margin:0 0 8px}
 legend{padding:0;font-weight:700;margin-bottom:2px}
 fieldset p{font-size:14px;color:var(--soft);margin:0 0 10px;max-width:72ch}
@@ -127,6 +128,7 @@ code{font:12.5px "B612 Mono",monospace}
 .page footer{margin-top:34px;padding-top:12px;border-top:1px solid var(--line);font-size:13px;color:var(--soft)}
 .page footer p{margin:0 0 5px;overflow-wrap:anywhere}
 .page details{margin-top:22px}
+.page table{margin-top:8px;font-size:14.5px}.page td{overflow-wrap:anywhere;white-space:normal!important}.page td:last-child{font-weight:700}
 .toc{padding-left:22px}.toc li{padding:5px 0}
 @media print{body>header,body>main,.sheetbar{display:none}#sheet{position:static;width:auto;max-height:none;overflow:visible;margin:0}.page{padding:0}}
 

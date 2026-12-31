@@ -63,10 +63,19 @@ export function openPolicy(p, h) {
     el('details', {}, el('summary', { textContent: 'The exact settings, as hashed' }), el('pre', { textContent: JSON.stringify(p, null, 2), tabIndex: 0 }))],
     h, 'Written from the exact settings this hash covers.');
 }
+export function openRedactor(d) {
+  const table = (rows, last) => el('table', {}, el('thead', {}, el('tr', {}, ...['Kind', 'If you type', last].map(t => el('th', { textContent: t, scope: 'col' })))),
+    el('tbody', {}, ...rows.map(x => el('tr', {}, el('td', { textContent: x.kind }), el('td', { textContent: x.example }), el('td', { textContent: x.result })))));
+  show('PII redactor', [['Version', d.version], ['Method', 'Pattern matching, not an AI classifier'], ['Runs', 'Before search, any AI model, logging or signing']], [
+    el('section', {}, el('h3', { textContent: `1. What version ${d.version} catches` }), table(d.catches, 'The agent sees')),
+    el('section', {}, el('h3', { textContent: '2. What it misses' }), el('p', { textContent: 'It looks for text with a recognisable shape, so anything without one gets through. These are examples, not a full list.' }), table(d.misses, 'The agent sees')),
+    el('section', {}, el('h3', { textContent: '3. What happens to your question' }), el('p', { textContent: 'Your question travels to the server, which removes what it recognises. The signed receipt holds the cleaned version and a salted hash of your exact wording. Anything missed stays readable in the receipt, so please don\'t enter real personal details.' }))],
+  d.sha256, 'The results on this page come from running this exact version on each example.');
+}
 const openPart = (title, facts, text, h) => show(title, facts, [el('p', { textContent: text })], h);
 
 // ---- graph --------------------------------------------------------------------
-export async function lineage(env, r, titles) {
+export async function lineage(env, r, titles, redactor) {
   const idx = payloadOf(r.corpus.index), head = payloadOf(r.corpus.head), p = r.policy.body, b = r.agent, rel = payloadOf(r.release);
   const held = r.outcome === 'withheld', cited = r.evidence.sections, quotes = r.answer.claims.map(c => c.quote).filter(Boolean);
   const names = { ...titles, ...Object.fromEntries(cited.map(s => [s.leaf.doc, s.document])) };
@@ -81,7 +90,7 @@ export async function lineage(env, r, titles) {
   // What was asked
   const removed = Object.values(r.redactor.redacted).reduce((a, n) => a + n, 0);
   const q = node('', 'Your question', 'Original kept as a hash only', r.question.commitment, () => openPart('Your question', [['Used by the agent', r.question.redacted]], 'The receipt holds the version above, after personal details were removed. Your original wording is stored only as a salted hash, which you can open with the salt from your download.', r.question.commitment));
-  const red = node('', 'PII redactor', `v${r.redactor.version}, removed ${removed || 'nothing'}`, r.redactor.sha256, () => openPart('PII redactor', [['Name', r.redactor.name], ['Version', r.redactor.version], ['Removed', removed ? Object.entries(r.redactor.redacted).map(([k, n]) => `${n} ${k.toLowerCase().replace('_', ' ')}`).join(', ') : 'Nothing']], 'Takes out emails, phone numbers, card numbers and similar details before the question is searched, answered or signed.', r.redactor.sha256), [q]);
+  const red = node('', 'PII redactor', `v${r.redactor.version}, removed ${removed || 'nothing'}`, r.redactor.sha256, () => redactor?.sha256 === r.redactor.sha256 ? openRedactor(redactor) : openPart('PII redactor', [['Name', r.redactor.name], ['Version', r.redactor.version], ['Removed', removed ? Object.entries(r.redactor.redacted).map(([k, n]) => `${n} ${k.toLowerCase().replace('_', ' ')}`).join(', ') : 'Nothing']], 'Takes out emails, phone numbers, card numbers and similar details before the question is searched, answered or signed.', r.redactor.sha256), [q]);
 
   // What it read
   const sources = [], ends = [];

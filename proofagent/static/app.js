@@ -1,4 +1,4 @@
-import { el, hash, lineage, openDocument, openPolicy, openRulebook } from './lineage.js';
+import { el, hash, lineage, openDocument, openPolicy, openRedactor, openRulebook } from './lineage.js';
 import { VERSION, b64, bookName, canon, checkRulebook, payloadOf, receiptHash, sha, supported, toBytes, verify } from './verify.js';
 
 const $ = id => document.getElementById(id);
@@ -155,7 +155,7 @@ async function ticket({ envelope, salt }) {
   };
   const explain = async id => { await toggle(true); const h = panel.querySelector(`[data-check="${id}"]`); h?.scrollIntoView({ block: 'center' }); h?.focus({ preventScroll: true }); };
   more.onclick = () => toggle(!panel);
-  const graph = await lineage(envelope, r, titles());
+  const graph = await lineage(envelope, r, titles(), state.redactor);
   const line = el('button', { textContent: 'Hide lineage' }); line.setAttribute('aria-expanded', 'true');
   root.setLineage = on => { graph.hidden = !on; root.classList.toggle('lined', on); line.textContent = on ? 'Hide lineage' : 'Show lineage'; line.setAttribute('aria-expanded', on); };
   line.onclick = () => root.setLineage(graph.hidden);
@@ -222,6 +222,8 @@ $('all').onclick = () => save('receipts.json', kept.map(({ envelope, salt }) => 
 try {
   [trust, canVerify] = [await api('/.well-known/proof-agent-trust.json'), await supported()];
   const s = await api('/api/state');
+  $('piinote').append('Please don\'t enter real personal details. Common ones are removed before anything else happens. ',
+    el('button', { type: 'button', className: 'link', textContent: `See what redactor v${s.redactor.version} catches`, onclick: () => openRedactor(s.redactor) }), ' ', hash(s.redactor.sha256));
   // The options are released together. If one ever moves ahead, show each version beside its option instead.
   const oneVersion = new Set(s.policies.map(p => p.version)).size === 1;
   if (oneVersion) $('policyname').textContent = `Freshness policy v${s.policies[0].version}`;

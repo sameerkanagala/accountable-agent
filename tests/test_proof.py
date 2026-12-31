@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 import proofagent.agent as agent_mod
+import proofagent.redact as redact_mod
 from proofagent.agent import Agent
 from proofagent.brains import ClaudeBrain
 from proofagent.corpus import Corpus, CorpusError
@@ -275,3 +276,26 @@ async def test_documents_open_by_version_and_edits_stay_private(agent):
     mine, official = a.document("fare-rules", 3)
     assert not official and mine.sha256 == open_unverified(a.head.envelope)["docs"]["fare-rules"]["sha256"]
     assert b.document("fare-rules", 3) is None
+
+
+def test_published_redactor_description_is_true(agent):
+    d = redact_mod.describe()
+    for x in d["catches"]:
+        assert "[" in x["result"], x
+        assert not any(w in x["result"] for w in ("ana", "4242", "6789", "0199", "7946", "X123", "AB12", "1988", "Oak")), x
+    assert all(x["result"] == x["example"] for x in d["misses"])
+
+
+def test_redactor_leaves_ordinary_questions_and_rules_alone(agent):
+    texts = [s.text for vs in agent.corpus.versions.values() for v in vs for s in v.sections]
+    texts += ["Is SK101 on time?", "How much is Boston to Lisbon and can I get a refund on a Saver fare?", "Can I change booking dates within 24 hours?",
+              "I'm flying to New York on 12/01/2027", "I am in Boston, can I bring 2 bags of 23 kg?", "Is my passport enough for Lisbon?"]
+    for t in texts:
+        assert redact_mod.redact(t) == (t, {})
+
+
+async def test_missed_nothing_we_claim_to_catch_in_a_receipt(agent):
+    q = "My name is Ana Silva, call +44 20 7946 0958, born 04/12/1988. Can I get a refund on a Classic fare?"
+    out = await agent.ask(q, agent.workspace())
+    assert not any(w in json.dumps(out["receipt"]) for w in ("Ana", "7946", "1988"))
+    assert "$90" in out["receipt"]["answer"]["text"] and verify(out["envelope"], agent.trust)["verified"]
