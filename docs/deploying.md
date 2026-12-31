@@ -36,6 +36,16 @@ Two services run from the same repository: the agent, which is public, and the k
 
 Turn on **Wait for CI** for both, so a failed run on `main` never deploys. Both redeploy on each push. For a minute or so the agent may be newer than the key service, and visitors are asked to try again.
 
+**If the agent shows 502 and its log stops at "Waiting for application startup"**, it can't use the key service yet. Its log says why:
+
+| Log says | Fix |
+|---|---|
+| `can't be reached` | `KEEPER_URL` needs `http://`, the key service's private address and its port: `http://keeper.railway.internal:8080` |
+| `answered 401` | `KEEPER_TOKEN` isn't the same in both services |
+| `answered 404` | The key service is missing its start command |
+
+It gives up after 90 seconds. Railway applies variable changes only when you deploy them.
+
 ## Before you share it
 
 - Run one copy of the agent only. Sessions live in its memory.
@@ -72,7 +82,7 @@ One person controls both services here. In production, different teams should ow
 | Container, SBOM and scan | Builds the container and starts both services from it, checks the agent's has no keys, asks it questions and verifies the receipts from outside. Saves SPDX and CycloneDX SBOMs for 90 days. Fails on critical vulnerabilities that have a fix |
 | Percy | Captures 18 screens on desktop and phone. Hashes, prices, times and versions are masked, so a difference means the design changed |
 
-`check-live.yml` runs after each production deploy and checks that the live site is on the new commit and its receipts verify.
+`check-live.yml` runs after each production deploy and checks that the live site is on the new commit and its receipts verify. A problem shows as a warning on the run, not a failure, because a failed run would make **Wait for CI** block the next deploy of that commit.
 
 Both optional settings live in GitHub, under Settings, Secrets and variables, Actions:
 

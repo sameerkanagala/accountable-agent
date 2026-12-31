@@ -363,6 +363,16 @@ async def test_commit_is_recorded_and_covered_by_the_release(tmp_path, embedder,
     assert release_mod.source_commit() is None
 
 
+async def test_agent_says_why_it_is_waiting(agent, monkeypatch, caplog):
+    monkeypatch.setenv("KEEPER_URL", agent.keeper.url)
+    monkeypatch.setenv("KEEPER_TOKEN", "wrong-token-" * 4)
+    with pytest.raises(RuntimeError, match="isn't the same in both services"):
+        async with connect(wait_s=2):
+            pass
+    assert "Waiting for the key service" in caplog.text and "KEEPER_TOKEN isn't the same" in caplog.text
+    assert "wrong-token" not in caplog.text
+
+
 # --- a hacked agent: full control of the agent process, and the token it uses to reach the key service ---
 
 async def refused(agent, receipt, change, why):
