@@ -17,7 +17,7 @@ from datetime import datetime
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-VERSION = "2.0.0"  # reads receipt formats v1 and v2
+VERSION = "2.1.0"  # reads receipt formats v1 and v2
 OK, FAIL, NOTE = "ok", "fail", "note"
 
 
@@ -35,7 +35,7 @@ def _numbers(t: str) -> set[str]:
 
 def _rulebook(s: dict) -> str:
     name = f"rulebook v{s['version']}" if "version" in s else "rulebook"
-    return name + (f" with visitor edit {s['edit']}" if s.get("edit") else "") + f", {s['root'][:10]}"
+    return name + (f" with simulated change {s['edit']}" if s.get("edit") else "") + f", {s['root'][:10]}"
 
 
 def _time(s: str) -> float:
@@ -128,6 +128,7 @@ def verify(envelope: dict, trust: dict, question: str | None = None, salt: str |
                      ("redactor", r["redactor"], rel["components"]["redactor"]),
                      ("embedding model", r["embedder"], rel["components"]["embedder"])]
             for name, got, want in pairs:
+                need(want and got.get("commit") == want.get("commit"), f"{name} came from a different commit than the one approved")
                 need(want and (got["version"], got["sha256"]) == (want["version"], want["sha256"]), f"{name} is not the approved one")
         else:
             for name, got, want in (("agent build", build["sha256"], rel["build_sha256"]),
@@ -146,7 +147,7 @@ def verify(envelope: dict, trust: dict, question: str | None = None, salt: str |
         need(not v2 or all(s["schema"] == "proofagent.snapshot/v2" for s in (idx, head)), "rulebook has no version")
         box["idx"], box["head"] = idx, head
         if scope == "sandbox":
-            return NOTE, f"searched {_rulebook(idx)}; published {_rulebook(head)}; visitor edits are not official policy"
+            return NOTE, f"searched {_rulebook(idx)}; published {_rulebook(head)}; simulated changes are not official policy"
         return f"official {_rulebook(idx)}"
 
     def sections():

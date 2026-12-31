@@ -26,12 +26,18 @@ def numbers(text: str) -> set[str]:
     return set(_NUM.findall(re.sub(r"(?<=\d),(?=\d{3})", "", text)))
 
 
+def source_commit() -> str | None:
+    """The Git commit the host says it deployed. Railway sets the first name; set the second elsewhere."""
+    commit = os.environ.get("RAILWAY_GIT_COMMIT_SHA") or os.environ.get("SOURCE_COMMIT") or ""
+    return commit if re.fullmatch(r"[0-9a-f]{40}", commit) else None
+
+
 def build_digest() -> dict:
     """Hash of the code that is actually running, plus the pinned dependency list."""
     pkg = Path(__file__).parent
-    files = sorted([*pkg.glob("*.py"), *pkg.glob("static/*.*")]) + [ROOT / "requirements.txt"]
+    files = sorted([*pkg.glob("*.py"), *pkg.glob("*.json"), *pkg.glob("static/*.*")]) + [ROOT / "requirements.txt"]
     manifest = {str(p.relative_to(ROOT)): sha256(p.read_bytes()) for p in files}
-    return {"name": "proof-agent", "version": __version__, "sha256": sha256(canon(manifest))}
+    return {"name": "proof-agent", "version": __version__, "sha256": sha256(canon(manifest)), "commit": source_commit()}
 
 
 def load_policies() -> dict[str, dict]:
@@ -47,7 +53,7 @@ def release_statement(policies: dict, embedder, lock: dict) -> dict:
     return {
         "schema": "proofagent.release/v2",
         "components": {
-            "build": pick(build_digest()),
+            "build": {**pick(build_digest()), "commit": source_commit()},
             "answerer": {"version": brains.VERSION, "sha256": brains.SOURCE_SHA256},
             "redactor": pick(redact.identity()),
             "embedder": {"version": embedder.version, "sha256": embedder.sha256},
@@ -161,7 +167,7 @@ class Agent:
         index = ws.index  # pinned: every lookup in this answer uses the same snapshot
         box = Toolbox(ws, index, policy, self.fares, receipt_id)
         claims = await self.brain.run(clean, box)
-        head = ws.head  # read last, so an edit made while we were thinking still counts
+        head = ws.head  # read last, so a change made while we were thinking still counts
         issued = time.time()
 
         decisions, cited_s, cited_t = self._gate(claims, box, index, head, policy, issued)

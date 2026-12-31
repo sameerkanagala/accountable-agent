@@ -216,7 +216,7 @@ class Workspace:
         if text == next(s.text for s in current.sections if s.id == section):
             raise CorpusError("Nothing changed, so there is no new version to publish.")
         if self.edits >= self.MAX_EDITS:
-            raise CorpusError(f"This demo allows {self.MAX_EDITS} edits per visit. Reset to start again.")
+            raise CorpusError(f"This demo allows {self.MAX_EDITS} changes per visit. Undo them to start again.")
 
         before = self.index  # pin what retrieval sees before the head moves
         # Number past every official version, including ones that are not in effect yet.
@@ -225,7 +225,7 @@ class Workspace:
                       sections=tuple(replace(s, text=text) if s.id == section else s for s in current.sections))
         self._own[doc] = new
         self.history[doc] = (self.history.get(doc, []) + [new])[-self.KEEP_VERSIONS:]
-        # Any snapshot containing a visitor's text is signed with the sandbox key, never the corpus key.
+        # Any snapshot containing a simulated change is signed with the sandbox key, never the corpus key.
         self._index = before
         base = self.corpus.active()
         self._head = Snapshot({**base.docs, **self._own}, self._signer, time.time(),

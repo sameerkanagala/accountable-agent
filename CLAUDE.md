@@ -24,6 +24,7 @@ Built and tested on Python 3.13.
 - `crypto.py`: keys, DSSE envelopes, canonical JSON, Merkle tree.
 - `verify.py` and `static/verify.js`: two independent verifiers.
 - `static/lineage.js`: document pages and the lineage graph, built only from the signed receipt.
+- `changes.py`, `changes.json`: prepared rule changes visitors can simulate.
 - `web.py`: demo server, sessions and limits.
 
 ## Rules that keep the proof honest
@@ -32,8 +33,9 @@ Built and tested on Python 3.13.
 - A change to the receipt format or a gate needs matching changes in `agent.py`, `verify.py` and `static/verify.js`, plus a test that tries to forge it.
 - Brains are untrusted. Enforce limits in `Agent._gate`, not in a prompt.
 - Redaction runs before embedding, model calls, logging and signing. Never log or store the raw question.
-- A snapshot containing visitor text is signed with the sandbox key, never the corpus key.
+- A snapshot containing a simulated change is signed with the sandbox key, never the corpus key.
 - Visitor state stays in memory and bounded.
+- Visitors never supply corpus text. `/api/change` takes ids from `changes.json` only; don't add a text field or bring back an edit route.
 - Everything in a receipt has a version and a hash. Bump the `VERSION` constant (or policy `version`) when you change that part.
 - Old receipts must keep verifying. For a new receipt format, add a schema version and keep `tests/receipt_v1.json` passing.
 - Text in the page that states a limit must be built from the signed policy, not typed in.

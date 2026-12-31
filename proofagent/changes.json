@@ -1,0 +1,38 @@
+[
+  {
+    "id": "classic-refund", "label": "Classic refund fee", "doc": "fare-rules", "section": "refunds",
+    "question": "Can I get a refund on a Classic fare?",
+    "official": [{"label": "$90", "text": "Classic fares can be refunded for a fee of $90 per passenger."}],
+    "options": [
+      {"id": "45", "label": "$45", "text": "Classic fares can be refunded for a fee of $45 per passenger."},
+      {"id": "120", "label": "$120", "text": "Classic fares can be refunded for a fee of $120 per passenger."}
+    ]
+  },
+  {
+    "id": "saver-refund", "label": "Saver refunds after 24 hours", "doc": "fare-rules", "section": "refunds",
+    "question": "Can I get a refund on a Saver fare?",
+    "official": [{"label": "Not refundable", "text": "Saver fares are not refundable after 24 hours."}],
+    "options": [
+      {"id": "150", "label": "Refundable for $150", "text": "Saver fares can be refunded for a fee of $150 per passenger."}
+    ]
+  },
+  {
+    "id": "second-bag", "label": "Second checked bag", "doc": "baggage", "section": "checked",
+    "question": "What does a second checked bag cost?",
+    "official": [
+      {"label": "$50", "text": "A second checked bag costs $50 on every fare."},
+      {"label": "$55", "text": "A second checked bag costs $55 on every fare."}
+    ],
+    "options": [
+      {"id": "65", "label": "$65", "text": "A second checked bag costs $65 on every fare."}
+    ]
+  },
+  {
+    "id": "pet-fee", "label": "Pet in the cabin", "doc": "special-assistance", "section": "pets",
+    "question": "How much does it cost to bring my dog?",
+    "official": [{"label": "$95 each way", "text": "Small dogs and cats can travel in the cabin for $95 each way."}],
+    "options": [
+      {"id": "75", "label": "$75 each way", "text": "Small dogs and cats can travel in the cabin for $75 each way."}
+    ]
+  }
+]

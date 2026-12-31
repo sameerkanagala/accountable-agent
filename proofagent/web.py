@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import redact
+from . import changes, redact
 from .agent import Agent
 from .corpus import CorpusError, Workspace
 from .crypto import canon, sha256
@@ -31,6 +31,7 @@ MAX_SESSIONS = int(os.environ.get("MAX_SESSIONS", "300"))
 ASKS_PER_MIN = int(os.environ.get("ASKS_PER_MIN", "12"))
 GLOBAL_ASKS_PER_MIN = int(os.environ.get("GLOBAL_ASKS_PER_MIN", "240"))
 SECURE_COOKIE = os.environ.get("SECURE_COOKIE", "0") == "1"
+SOURCE_URL = os.environ.get("SOURCE_URL", "").rstrip("/")  # set only if the repository is public
 COOKIE = "proofagent_session"
 STATIC = Path(__file__).parent / "static"
 
@@ -136,13 +137,14 @@ def view(agent: Agent, s: Session) -> dict:
         later = [v for v in agent.corpus.versions[k] if v.effective_from > d.effective_from and v.version > d.version]
         docs.append({
             "doc": k, "title": d.title, "sha256": d.sha256, "published": d.version, "indexed": index.docs[k].version,
-            "effective_from": d.effective_from, "edited": d.sha256 != base.docs[k].sha256,
+            "effective_from": d.effective_from, "changed": d.sha256 != base.docs[k].sha256,
             "upcoming": [{"version": v.version, "effective_from": v.effective_from, "sha256": v.sha256} for v in later],
             "sections": [{"id": x.id, "title": x.title, "text": x.text} for x in d.sections]})
     editions = agent.corpus.editions()
     return {"docs": docs, "behind": ws.behind(), "index_eta": round(ws.index_eta(), 1), "lag": LAG_S,
-            "sandbox": head.sandbox, "edits_left": ws.MAX_EDITS - ws.edits, "max_text": ws.MAX_TEXT,
+            "sandbox": head.sandbox, "changes_left": ws.MAX_EDITS - ws.edits, "changes": changes.available(ws),
             "idle_minutes": round(IDLE_S / 60), "brain": agent.brain.identity, "redactor": redact.describe(),
+            "source_url": SOURCE_URL if SOURCE_URL.startswith("https://") else None,
             "policies": [{**p, "sha256": sha256(canon(p))} for p in agent.policies.values()],
             "rulebook": {
                 "envelope": head.envelope, "searched": {"version": index.version, "edit": index.edit, "root": index.root},
@@ -157,10 +159,10 @@ class Ask(BaseModel):
     policy: Literal["hold", "reread", "serve"] = "hold"
 
 
-class Edit(BaseModel):
-    doc: str = Field(max_length=60)
-    section: str = Field(max_length=60)
-    text: str = Field(max_length=2000)
+class Change(BaseModel):
+    """Ids only. There is deliberately no field that carries text."""
+    change: str = Field(max_length=40)
+    option: str = Field(max_length=40)
 
 
 @app.get("/api/state")
@@ -178,23 +180,22 @@ async def document(doc: str, version: int, request: Request):
     ws = s.ws if s else app.state.agent.workspace()
     found = ws.document(doc, version)
     if not found:
-        raise HTTPException(404, "That version isn't available. Edited copies are temporary.")
+        raise HTTPException(404, "That version isn't available. Simulated changes are temporary.")
     d, official = found
     return {"doc": d.doc, "title": d.title, "version": d.version, "effective_from": d.effective_from, "official": official,
             "planned": official and d in app.state.agent.corpus.planned(),
             "sections": [{"id": x.id, "title": x.title, "text": x.text} for x in d.sections]}
 
 
-@app.post("/api/edit")
-async def edit(body: Edit, request: Request):
+@app.post("/api/change")
+async def change(body: Change, request: Request):
     s = current(request)
-    text, removed = redact.redact(clean(body.text))
     async with s.lock:
         try:
-            new = s.ws.publish(body.doc, body.section, text)
+            new, _ = changes.publish(s.ws, body.change, body.option)
         except CorpusError as e:
             raise HTTPException(400, str(e)) from None
-        return {"version": new.version, "redacted": removed, "state": view(app.state.agent, s)}
+        return {"version": new.version, "state": view(app.state.agent, s)}
 
 
 @app.post("/api/index-now")

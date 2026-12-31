@@ -33,17 +33,17 @@ export async function openDocument(doc, version, want, cited = [], quotes = []) 
   let d = null, got = null;
   try { const res = await fetch(`/api/document/${encodeURIComponent(doc)}/${version}`); if (res.ok) { d = await res.json(); got = await docHash(d); } } catch { /* fall back to the receipt */ }
   if (d && got === want) {
-    return show(d.title, [['Version', `${d.version}${d.official ? '' : ' (your edit)'}`], ['In effect', `${d.planned ? 'from' : 'since'} ${nice(d.effective_from)}`], ['Status', d.official ? d.planned ? 'Planned, not in effect yet' : 'Official' : 'Private demo copy, not official']],
+    return show(d.title, [['Version', `${d.version}${d.official ? '' : ' (your change)'}`], ['In effect', `${d.planned ? 'from' : 'since'} ${nice(d.effective_from)}`], ['Status', d.official ? d.planned ? 'Planned, not in effect yet' : 'Official' : 'Simulated in your private copy, not official']],
       d.sections.map((s, i) => el('section', {}, el('h3', { textContent: `${i + 1}. ${s.title}` }), passage(s.text, quotes))),
       want, d.planned ? 'Published ahead of time. It joins the signed rulebook on its start date.' : 'This text was hashed just now and matches the signed rulebook.');
   }
   const mine = cited.filter(s => s.leaf.doc === doc);
   show(mine[0]?.document || doc, [['Version', String(version)]], mine.map(s => el('section', {}, el('h3', { textContent: s.leaf.title }), passage(s.text, quotes))), want,
-    'The full document is no longer on the server, because edited copies are temporary. This is the signed copy of the cited section kept in the receipt.', !!mine.length);
+    'The full document is no longer on the server, because simulated changes are temporary. This is the signed copy of the cited section kept in the receipt.', !!mine.length);
 }
 
 export function openRulebook(st, titles, cited = [], quotes = [], current = true) {
-  show('Conditions and customer policies', [['Rulebook', bookName(st)], ['Status', st.edit ? 'Private demo copy, not official' : 'Official'], ['Documents', String(Object.keys(st.docs).length)]],
+  show('Conditions and customer policies', [['Rulebook', bookName(st)], ['Status', st.edit ? 'Simulated in your private copy, not official' : 'Official'], ['Documents', String(Object.keys(st.docs).length)]],
     [el('p', { textContent: `These documents together are ${bookName(st)}. One signature covers all of them, so changing a word in any document changes the hash of the whole rulebook.` }),
       el('ol', { className: 'toc' }, ...Object.entries(st.docs).map(([k, d]) => el('li', {}, el('button', { className: 'link', textContent: titles[k] || k, onclick: () => openDocument(k, d.version, d.sha256, cited, quotes) }), ` version ${d.version} `, hash(d.sha256))))],
     st.root, current ? null : 'This is the version search used for this answer. A newer one had already been published.');
@@ -75,87 +75,148 @@ export function openRedactor(d) {
 const openPart = (title, facts, text, h) => show(title, facts, [el('p', { textContent: text })], h);
 
 // ---- graph --------------------------------------------------------------------
-export async function lineage(env, r, titles, redactor) {
+// Six kinds of thing, each with its own colour and icon, so the graph reads at a glance.
+const KINDS = {
+  document: ['Document', 'M4 1.5h5.5L13 5v9.5H4zM9.5 1.5V5H13M6.3 8.2h4.4M6.3 11h4.4'],
+  data: ['Data', 'M3 4c0-3.2 10-3.2 10 0v8c0 3.2-10 3.2-10 0zM3 4c0 3.2 10 3.2 10 0M3 8c0 3.2 10 3.2 10 0'],
+  code: ['Code', 'M5.2 4 1.5 8l3.7 4M10.8 4l3.7 4-3.7 4M9 3 7 13'],
+  policy: ['Policy', 'M8 1.5l5.5 2V8c0 3.4-2.4 5.5-5.5 6.5C4.9 13.500 2.5 11.400 2.500 8V3.500z'],
+  decision: ['Decision', 'M8 1l7 7-7 7-7-7zM5.300 8l2 2 3.400-3.800'],
+  result: ['Result', 'M3 1.500h10v13l-1.700-1.200-1.600 1.200L8 13.300l-1.700 1.200-1.600-1.200L3 14.500zM5.500 5h5M5.500 8h5'] };
+const icon = kind => {
+  const s = document.createElementNS(SVG, 'svg'), p = document.createElementNS(SVG, 'path');
+  s.setAttribute('viewBox', '0 0 16 16'); s.setAttribute('class', 'icon'); s.setAttribute('aria-hidden', 'true'); p.setAttribute('d', KINDS[kind][1]); s.append(p); return s;
+};
+
+export async function lineage(env, r, titles, redactor, sourceUrl) {
   const idx = payloadOf(r.corpus.index), head = payloadOf(r.corpus.head), p = r.policy.body, b = r.agent, rel = payloadOf(r.release);
   const held = r.outcome === 'withheld', cited = r.evidence.sections, quotes = r.answer.claims.map(c => c.quote).filter(Boolean);
   const names = { ...titles, ...Object.fromEntries(cited.map(s => [s.leaf.doc, s.document])) };
-  const edges = [];
-  const node = (kind, title, sub, h, open, from = []) => {
-    const n = el('button', { className: `node ${kind}`, type: 'button', onclick: open }, el('strong', { textContent: title }), sub && el('span', { textContent: sub }), h && el('code', { textContent: short(h) }));
-    if (h) n.title = `sha256 ${h}`;
-    from.forEach(f => edges.push([f, n])); return n;
+  const edges = [], nodes = [], toggles = [];
+  let draw = () => {};
+  /** A compact box: icon and title. Selecting it opens `lines`, the hash and a button to go deeper. */
+  const node = (kind, title, { lines = [], h, open, action = 'More details', flag, state = '', from = [], hub = false }) => {
+    const detail = el('div', { className: 'detail', hidden: true }, el('span', { className: 'kind', textContent: KINDS[kind][0] }), ...lines.map(t => el('p', { textContent: t })),
+      h && el('p', {}, 'Hash ', hash(h)), open && el('button', { type: 'button', textContent: action, onclick: open }));
+    const btn = el('button', { type: 'button', className: 'cap' }, el('span', { className: 'chip' }, icon(kind)), el('span', { className: 'name' }, el('span', { className: 'sr', textContent: `${KINDS[kind][0]}: ` }), title, flag ? el('em', { textContent: flag }) : null));
+    const n = el('div', { className: `node ${kind} ${state}` }, btn, detail);
+    n.dataset.kind = kind; if (hub) n.dataset.hub = '1';
+    const set = on => { detail.hidden = !on; n.classList.toggle('expanded', on); btn.setAttribute('aria-expanded', on); };
+    set(false); btn.onclick = () => { set(detail.hidden); draw(); sync(); };
+    toggles.push(set); nodes.push(n); from.forEach(f => edges.push([f, n])); return n;
   };
   const lane = (title, ...kids) => el('div', { className: 'lane' }, el('h4', { textContent: title }), ...kids);
 
   // What was asked
   const removed = Object.values(r.redactor.redacted).reduce((a, n) => a + n, 0);
-  const q = node('', 'Your question', 'Original kept as a hash only', r.question.commitment, () => openPart('Your question', [['Used by the agent', r.question.redacted]], 'The receipt holds the version above, after personal details were removed. Your original wording is stored only as a salted hash, which you can open with the salt from your download.', r.question.commitment));
-  const red = node('', 'PII redactor', `v${r.redactor.version}, removed ${removed || 'nothing'}`, r.redactor.sha256, () => redactor?.sha256 === r.redactor.sha256 ? openRedactor(redactor) : openPart('PII redactor', [['Name', r.redactor.name], ['Version', r.redactor.version], ['Removed', removed ? Object.entries(r.redactor.redacted).map(([k, n]) => `${n} ${k.toLowerCase().replace('_', ' ')}`).join(', ') : 'Nothing']], 'Takes out emails, phone numbers, card numbers and similar details before the question is searched, answered or signed.', r.redactor.sha256), [q]);
+  const q = node('data', 'Your question', { lines: [`“${r.question.redacted}”`, 'Your exact wording is kept only as a salted hash.'], h: r.question.commitment });
+  const red = node('code', 'PII redactor', { lines: [`Version ${r.redactor.version}. Removed ${removed || 'nothing'}.`], h: r.redactor.sha256, action: 'See what it catches', from: [q],
+    open: () => redactor?.sha256 === r.redactor.sha256 ? openRedactor(redactor) : openPart('PII redactor', [['Name', r.redactor.name], ['Version', r.redactor.version]], 'Takes out emails, phone numbers, card numbers and similar details before the question is searched, answered or signed.', r.redactor.sha256) });
 
   // What it read
-  const sources = [], ends = [];
-  const stale = r.corpus.behind.length > 0;
+  const sources = [], ends = [], stale = r.corpus.behind.length > 0;
+  const branch = (...kids) => { const n = el('div', { className: 'branch' }, ...kids); sources.push(n); return n; };
   if (r.searches.length) {
-    const book = node('book', bookName(idx), stale ? 'The version search had' : 'Latest published', idx.root, () => openRulebook(idx, names, cited, quotes, !stale));
-    const find = node('', 'Search', `${r.embedder.name.split('-')[0]} v${r.embedder.version}`, r.embedder.sha256, () => openPart('Search', [['Embedding model', r.embedder.name], ['Version', r.embedder.version], ['Closest rules', el('span', {}, ...r.searches.flatMap(s => s.results).map(x => el('span', { className: 'line', textContent: `${x.score.toFixed(2)}  ${names[x.doc] || x.doc} v${x.version}, ${x.section}` })))]], `Compares the meaning of the question with every rule in the rulebook. Rules scoring under ${p.retrieval.min_cosine.toFixed(2)} are not used.`, r.embedder.sha256), [red, book]);
-    const branch = el('div', { className: 'branch' }, book, find);
+    const book = node('document', bookName(idx), { lines: [stale ? 'The version search had when you asked.' : 'The latest published version.'], h: idx.root, action: 'Open rulebook', open: () => openRulebook(idx, names, cited, quotes, !stale) });
+    const find = node('code', 'Search', { lines: [`Compares the meaning of your question with every rule. Model ${r.embedder.name.split('-')[0]} ${r.embedder.version}.`], h: r.embedder.sha256, action: 'See the closest rules', from: [red, book],
+      open: () => openPart('Search', [['Embedding model', r.embedder.name], ['Version', r.embedder.version], ['Closest rules', el('span', {}, ...r.searches.flatMap(s => s.results).map(x => el('span', { className: 'line', textContent: `${x.score.toFixed(2)}  ${names[x.doc] || x.doc} v${x.version}, ${x.section}` })))]], `Compares the meaning of the question with every rule in the rulebook. Rules scoring under ${p.retrieval.min_cosine.toFixed(2)} are not used.`, r.embedder.sha256) });
+    const br = branch(book, find);
     for (const doc of [...new Set(cited.map(s => s.leaf.doc))]) {
       const d = idx.docs[doc], late = r.corpus.behind.find(x => x.doc === doc);
-      const dn = node(late ? 'rule late' : 'rule', `${names[doc]} v${d.version}`, late ? `v${late.published} was already published` : 'Document', d.sha256, () => openDocument(doc, d.version, d.sha256, cited, quotes), [find]);
-      branch.append(dn);
+      const dn = node('document', `${names[doc]} v${d.version}`, { lines: [late ? `Version ${late.published} was already published.` : 'The latest version when you asked.'], flag: late && 'Outdated', state: late ? 'warn' : '', h: d.sha256, action: 'Open document', from: [find], open: () => openDocument(doc, d.version, d.sha256, cited, quotes) });
+      br.append(dn);
       for (const s of cited.filter(x => x.leaf.doc === doc)) {
-        const sn = node('rule', s.leaf.title, `Section, similarity ${s.score.toFixed(2)}`, s.leaf.sha256, () => openDocument(doc, d.version, d.sha256, cited, quotes.length ? quotes : [s.text]), [dn]);
-        branch.append(sn); ends.push(sn);
+        const sn = node('document', s.leaf.title, { lines: [`The section used. Similarity to your question: ${s.score.toFixed(2)}.`], h: s.leaf.sha256, action: 'Open at this section', from: [dn], open: () => openDocument(doc, d.version, d.sha256, cited, quotes.length ? quotes : [s.text]) });
+        br.append(sn); ends.push(sn);
       }
     }
-    if (!cited.length) {
-      const best = Math.max(0, ...r.searches.flatMap(s => s.results.map(x => x.score)));
-      if (!r.evidence.tools.length || held) { const none = node('late', 'No rule was close enough', `Best ${best.toFixed(2)}, needs ${p.retrieval.min_cosine.toFixed(2)}`, null, find.onclick, [find]); branch.append(none); ends.push(none); }
-    }
-    sources.push(branch);
+    if (!cited.length && (held || !r.evidence.tools.length)) ends.push(find);
   }
+  const ages = [];
   for (const t of r.evidence.tools) {
     const st = payloadOf(t.attestation), what = st.tool === 'get_fares' ? 'Fares' : 'Flight status', h = await sha(canon(st.result));
-    const age = Math.max(0, (Date.parse(r.issued_at) - Date.parse(st.observed_at)) / 1000).toFixed(1);
-    const srv = node('live', 'Live data server', `v${st.server.version}, over MCP`, st.server.source_sha256, () => openPart('Live data server', [['Name', st.server.name], ['Version', st.server.version]], 'A separate service that looks up fares and flight status in a database and signs each result with its own key. The agent cannot change a result without breaking that signature.', st.server.source_sha256), [red]);
-    const res = node('live', `${what} result`, `Read ${age}s before, limit ${p.freshness.max_tool_age_s}s`, h, () => show(`${what} result`, [['Read at', new Date(st.observed_at).toLocaleString()], ['Lookup', Object.values(st.args).join(' to ')]], [el('pre', { textContent: JSON.stringify(st.result, null, 2), tabIndex: 0 })], h, 'Signed by the live data server for this answer only.'), [srv]);
-    sources.push(el('div', { className: 'branch' }, srv, res)); ends.push(res);
+    const age = Math.max(0, (Date.parse(r.issued_at) - Date.parse(st.observed_at)) / 1000).toFixed(1); ages.push(age);
+    const srv = node('code', 'Live data server', { lines: [`Version ${st.server.version}, reached over MCP. Signs every result with its own key.`], h: st.server.source_sha256, from: [red] });
+    const res = node('data', `${what} result`, { lines: [`Read ${age} seconds before the answer.`], h, action: 'See the data', from: [srv], open: () => show(`${what} result`, [['Read at', new Date(st.observed_at).toLocaleString()], ['Lookup', Object.values(st.args).join(' to ')]], [el('pre', { textContent: JSON.stringify(st.result, null, 2), tabIndex: 0 })], h, 'Signed by the live data server for this answer only.') });
+    branch(srv, res); ends.push(res);
   }
+  let newer = null;
+  if (stale) { newer = node('document', bookName(head), { lines: ['Published, but search had not indexed it yet.'], flag: 'Not searched', state: 'warn', h: head.root, action: 'Open rulebook', open: () => openRulebook(head, names) }); branch(newer); }
 
-  // What governed it
-  const appr = node('', 'Release approval', `${rel.schema.split('/').pop()}, signed`, await receiptHash(r.release), () => openPart('Release approval', [['Approves', `Build ${rel.components.build.version}, ${Object.keys(rel.policies).length} policies and ${Object.keys(rel.components).length - 1} components`]], 'A list of the exact code and settings allowed to run, signed with a separate release key. In this demo the server signs it at start-up; in production a build system would.'));
-  const build = node('', `Agent build ${b.build.version}`, b.brain.model || 'Offline rules, no AI model', b.build.sha256, () => openPart('Agent build', [['Version', b.build.version], ['Answers written by', b.brain.model || 'Offline rules, with no language model'], ['Writer version', b.brain.version]], 'The hash covers every source file, the web page and the list of pinned dependencies. It is reported by the agent itself.', b.build.sha256), [appr]);
-  const pol = node('policy', `Policy v${p.version}`, p.label, r.policy.sha256, () => openPolicy(p, r.policy.sha256), [appr]);
-  const gov = [appr, build, pol];
-  if (stale) gov.push(node('late', bookName(head), 'Published, not searchable yet', head.root, () => openRulebook(head, names)));
+  // What governed it. Two separate things, the build and the policy, each hashed; the release is the signed step that approves both.
+  const okBuild = rel.components.build.sha256 === b.build.sha256, okPolicy = rel.policies[p.id]?.sha256 === r.policy.sha256, commit = b.build.commit;
+  const src = node('code', commit ? `Git commit ${commit.slice(0, 7)}` : 'Source code', { lines: commit ? ['The commit in the GitHub repository this was deployed from, as reported by the hosting service.'] : ['This copy wasn\'t deployed from a Git commit, so none is recorded.'], flag: !commit && 'No commit recorded',
+    action: 'Open on GitHub', open: commit && sourceUrl ? () => window.open(`${sourceUrl}/commit/${commit}`, '_blank', 'noopener') : null });
+  const build = node('code', `Agent build ${b.build.version}`, { lines: ['The code that ran. Its hash covers every source file and the list of dependencies.', `Answer written by ${b.brain.model || 'offline rules, with no AI model'}.`], h: b.build.sha256, from: [src] });
+  const pol = node('policy', `Policy v${p.version}`, { flag: p.label, lines: [`A separate settings file with its own version and hash, not part of the build. ${p.summary || ''}`], h: r.policy.sha256, action: 'Read the policy', open: () => openPolicy(p, r.policy.sha256) });
+  const approved = [['Agent build', rel.components.build, b.build], [`Policy: ${p.label}`, rel.policies[p.id], r.policy], ['PII redactor', rel.components.redactor, r.redactor], ['Search model', rel.components.embedder, r.embedder], ['Answer writer', rel.components.answerer, b.brain],
+    ['Live data server', rel.components.live_data_server, r.evidence.tools.length ? { sha256: payloadOf(r.evidence.tools[0].attestation).server.source_sha256 } : null]];
+  const rh0 = await receiptHash(r.release);
+  const appr = node('decision', okBuild && okPolicy ? 'Release approved' : 'Release mismatch', { flag: 'Covers build and policy', state: okBuild && okPolicy ? 'yes' : 'no', from: [build, pol], h: rh0, action: 'See what it approved',
+    lines: ['The release process signs one list with the hash of the build and the hash of each policy.', `Build: ${okBuild ? 'matches the approved hash' : 'does not match'}.`, `Policy: ${okPolicy ? 'matches the approved hash' : 'does not match'}.`],
+    open: () => show('Release approval', [['Signed by', 'The release key, separate from the agent\'s key'], ['Commit', commit || 'Not recorded']], [
+      el('section', {}, el('h3', { textContent: 'What was approved' }), el('table', {}, el('thead', {}, el('tr', {}, ...['Item', 'Version', 'Approved hash', 'This answer'].map(t => el('th', { textContent: t, scope: 'col' })))),
+        el('tbody', {}, ...approved.map(([n, want, got]) => el('tr', {}, el('td', { textContent: n }), el('td', { textContent: want?.version ?? '' }), el('td', {}, want ? hash(want.sha256) : 'Not listed'), el('td', { textContent: !got ? 'Not used' : got.sha256 === want?.sha256 ? 'Matches' : 'Does not match' })))))),
+      el('section', {}, el('h3', { textContent: 'How it works' }), el('p', { textContent: 'The build and the policy are changed and hashed separately. A release signs both hashes together. If either one changes afterwards, answers stop matching this list and their receipts fail the check.' })),
+      el('section', {}, el('h3', { textContent: 'In this demo' }), el('p', { textContent: 'The server signs its own release when it starts. In production, a build system such as GitHub Actions would sign it with a key the server never holds.' }))], rh0) });
 
-  const ans = node(`answer${held ? ' late' : ''}`, held ? 'Answer held' : 'Answer', r.answer.text, r.answer.sha256, () => openPart(held ? 'Answer held' : 'Answer', [['Asked', r.question.redacted]], r.answer.text, r.answer.sha256), [...(ends.length ? ends : [red]), build, pol, ...(stale ? [gov[3]] : [])]);
+  // What was decided: the policy's gates, grouped into three plain questions
+  const got = Object.fromEntries(r.policy.decisions.map(d => [d.rule, d])), best = Math.max(0, ...r.searches.flatMap(s => s.results.map(x => x.score)));
+  const say = {
+    has_evidence: d => d.pass ? 'Found a source for every statement.' : best ? `Found nothing close enough. The nearest rule scored ${best.toFixed(2)} and needs ${p.retrieval.min_cosine.toFixed(2)}.` : 'Found nothing that answers this.',
+    min_cosine: d => `Similarity ${Number(d.observed).toFixed(2)}, needs at least ${Number(d.limit).toFixed(2)}.`,
+    index_current: d => d.pass ? 'Search had the latest version of the rules it relied on.' : `A newer version was published but not searchable.${d.on_fail === 'note' ? ' This policy allows answering anyway.' : ' This policy holds the answer.'}`,
+    tool_age: d => `Live data was ${ages.join(' and ')} seconds old, limit ${d.limit}.`,
+    tool_request_match: d => d.pass ? 'Live data was fetched for this question.' : 'Live data was fetched for a different question.',
+    quotes_match: d => `Exact quotes checked: ${d.observed}.`, numbers_match: d => `Figures found in their source: ${d.observed}.` };
+  const gate = (title, rules, from) => {
+    const ds = rules.map(k => got[k]).filter(Boolean), bad = ds.find(d => !d.pass), state = !ds.length ? 'idle' : !bad ? 'yes' : bad.on_fail === 'note' ? 'warn' : 'no';
+    return node('decision', title, { lines: ds.length ? ds.map(d => say[d.rule](d)) : ['Not reached, because there was nothing to check.'], flag: { yes: 'Yes', no: 'No', warn: 'No, allowed', idle: 'Not reached' }[state], state, from, hub: true, action: 'Read the policy', open: () => openPolicy(p, r.policy.sha256) });
+  };
+  const inputs = [...(ends.length ? ends : [red]), appr];
+  const gates = [gate('Relevant?', ['has_evidence', 'min_cosine'], inputs), gate('Up to date?', ['index_current', 'tool_age', 'tool_request_match'], newer ? [...inputs, newer] : inputs), gate('Has evidence?', ['quotes_match', 'numbers_match'], inputs)];
+
+  const ans = node('result', held ? 'Answer held' : 'Answer', { lines: [r.answer.text], h: r.answer.sha256, state: 'end', from: gates, hub: true });
   const rh = await receiptHash(env);
-  const rec = node('answer', `Receipt ${r.seq}`, 'Signs everything above', rh, () => openPart(`Receipt ${r.seq}`, [['Issued', new Date(r.issued_at).toLocaleString()], ['Receipt id', r.receipt_id], ['Previous receipt', r.prev ? hash(r.prev) : 'None, this is your first']], 'One signature covers every item in this graph. Changing any of them breaks it.', rh), [ans]);
+  const rec = node('result', `Receipt ${r.seq}`, { lines: [`Issued ${new Date(r.issued_at).toLocaleString()}.`, 'One signature covers everything above. Change any of it and the signature breaks.', r.prev ? `Follows receipt ${short(r.prev)}.` : 'Your first receipt.'], h: rh, state: 'end', from: [ans], hub: true });
 
-  const svg = document.createElementNS(SVG, 'svg'); svg.setAttribute('aria-hidden', 'true');
+  // Legend: select a kind to pick it out
+  let only = null;
+  const legend = el('div', { className: 'legend' }, ...Object.entries(KINDS).map(([k, [label]]) => {
+    const n = el('button', { type: 'button', className: `key ${k}` }, el('span', { className: 'chip' }, icon(k)), label); n.setAttribute('aria-pressed', 'false');
+    n.onclick = () => { only = only === k ? null : k; for (const x of legend.children) x.setAttribute('aria-pressed', only !== null && x.classList.contains(only)); for (const x of nodes) x.classList.toggle('dim', only !== null && x.dataset.kind !== only); };
+    return n;
+  }));
+  const all = el('button', { type: 'button', className: 'link' });
+  const sync = () => { all.textContent = nodes.every(n => n.classList.contains('expanded')) ? 'Close all' : 'Expand all'; };
+  all.onclick = () => { const on = all.textContent === 'Expand all'; toggles.forEach(t => t(on)); draw(); sync(); };
+  sync();
+
+  const svg = document.createElementNS(SVG, 'svg'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('class', 'wires');
   const graph = el('div', { className: 'graph' }, svg,
-    el('div', { className: 'lanes' }, lane('What was asked', q, red), Object.assign(lane('What it read', el('div', { className: 'branches' }, ...sources)), { className: 'lane wide' }), lane('What governed it', ...gov)), ans, rec);
-  const draw = () => {
+    el('div', { className: 'lanes' }, lane('What was asked', q, red), Object.assign(lane('What it read', el('div', { className: 'branches' }, ...sources)), { className: 'lane wide' }), lane('What governed it', src, build, pol, appr)),
+    el('div', { className: 'decided' }, el('h4', { textContent: 'What was decided' }), el('div', { className: 'gates' }, ...gates)), ans, rec);
+  draw = () => {
     const box = graph.getBoundingClientRect(); if (!box.width) return;
+    const rects = new Map(nodes.map(n => [n, n.getBoundingClientRect()]));
     svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
     svg.replaceChildren(...edges.map(([a, c]) => {
-      const A = a.getBoundingClientRect(), C = c.getBoundingClientRect(), path = document.createElementNS(SVG, 'path');
+      const A = rects.get(a), C = rects.get(c), path = document.createElementNS(SVG, 'path');
       const x1 = A.left + A.width / 2 - box.left, y1 = A.bottom - box.top, x2 = C.left + C.width / 2 - box.left, y2 = C.top - box.top;
-      const boxes = [...graph.querySelectorAll('.node')].filter(n => n !== a && n !== c).map(n => n.getBoundingClientRect());
-      const ya = y1 - A.height / 2, yc = y2 + C.height / 2, below = y2 > y1;
+      const boxes = nodes.filter(n => n !== a && n !== c).map(n => rects.get(n));
+      const ya = A.top - box.top + 17, yc = C.top - box.top + 17, below = y2 > y1;
       const blocked = below && boxes.some(N => N.top >= A.bottom - 1 && N.bottom <= C.top + 1 && N.left - box.left < x1 && N.right - box.left > x1);
       const right = C.left >= A.right - 1, between = !below && boxes.some(N => right ? N.left > A.right && N.right < C.left : N.right < A.left && N.left > C.right);
       let d;
-      if (blocked && c.classList.contains('answer')) { // leave by the side and run down the gutter, so no box looks like a step on the way
-        const left = x1 < box.width / 2 - 20, sx = (left ? A.left : A.right) - box.left; d = `M${sx} ${ya}H${sx + (left ? -9 : 9)}V${y2 - 14}H${x2}V${y2}`;
+      if (blocked && c.dataset.hub) { // leave by the side and run down the gutter, so no box looks like a step on the way
+        const left = x1 < box.width / 2 - 20, sx = (left ? A.left : A.right) - box.left; d = `M${sx} ${ya}H${sx + (left ? -9 : 9)}V${y2 - 12}H${x2}V${y2}`;
       } else if (blocked && Math.abs(x1 - x2) < 4) { const sx = A.left - box.left; d = `M${sx} ${ya}H${sx - 9}V${yc}H${C.left - box.left}`; }
-      else if (between) { const sx = (right ? A.right : A.left) - box.left; d = `M${sx} ${ya}H${sx + (right ? 13 : -13)}V${y2 - 9}H${x2}V${y2}`; }
+      else if (between) { const sx = (right ? A.right : A.left) - box.left; d = `M${sx} ${ya}H${sx + (right ? 13 : -13)}V${y2 - 8}H${x2}V${y2}`; }
       else if (!below) { const xa = (right ? A.right : A.left) - box.left, xc = (right ? C.left : C.right) - box.left, m = (xa + xc) / 2; d = `M${xa} ${ya}H${m}V${yc}H${xc}`; }
-      else d = Math.abs(x1 - x2) < 4 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}V${y2 - 14}H${x2}V${y2}`;
-      path.setAttribute('d', d); if (a.classList.contains('late') && !a.classList.contains('answer')) path.setAttribute('class', 'late'); return path;
+      else d = Math.abs(x1 - x2) < 4 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}V${y2 - 12}H${x2}V${y2}`;
+      path.setAttribute('d', d); if (a === newer) path.setAttribute('class', 'late'); return path;
     }));
   };
-  new ResizeObserver(draw).observe(graph);
-  return el('div', { className: 'lineage' }, el('h3', { textContent: 'How this answer was made' }), el('p', { textContent: 'Select any box to open the document or see its details. The short code is the start of its hash.' }), graph);
+  new ResizeObserver(() => draw()).observe(graph);
+  return el('div', { className: 'lineage' }, el('div', { className: 'linehead' }, el('h3', { textContent: 'How this answer was made' }), all), legend, graph);
 }

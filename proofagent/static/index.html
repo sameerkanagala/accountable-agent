@@ -11,7 +11,7 @@
 <header>
   <h1>Skylark Air Assistant</h1>
   <p>Every answer comes with a signed receipt showing the rules, live data and settings behind it. Skylark is a fictional airline.</p>
-  <p class="jump">Answering from <a id="booklink" href="#rulebook">the rulebook</a>, which you can read and edit.</p>
+  <p class="jump">Answering from <a id="booklink" href="#rulebook">the rulebook</a>. You can open it, or <a href="#simulate">simulate a rule change</a>.</p>
 </header>
 <main>
   <section class="desk" aria-label="Ask a question">
@@ -33,16 +33,18 @@
       <p id="notice" role="status"></p>
     </form>
     <div id="answers" aria-live="polite"></div>
-    <p id="empty">Answers appear here. Try a question, then edit a rule and ask the same thing again before search catches up.</p>
+    <p id="empty">Answers appear here. Try a question, then simulate a rule change and ask the same thing again before search catches up.</p>
     <button id="all" hidden>Download all receipts</button>
   </section>
-  <section class="rules" id="rulebook" aria-label="Rulebook">
-    <h2>Rulebook</h2>
-    <div id="book"></div>
+  <section class="rules" aria-label="Rulebook and rule changes">
+    <h2 id="simulate">Simulate a rule change</h2>
     <p id="privacy"></p>
     <div id="lag" hidden></div>
+    <div id="changes"></div>
+    <button id="reset" hidden>Undo my changes</button>
+    <h2 id="rulebook">Rulebook</h2>
+    <div id="book"></div>
     <div id="docs"></div>
-    <button id="reset" hidden>Discard my edits</button>
   </section>
 </main>
 <dialog id="sheet" aria-label="Document"></dialog>

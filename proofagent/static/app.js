@@ -10,11 +10,7 @@ const icon = kind => {
   s.append(p); return s;
 };
 const SAMPLES = ['Can I get a refund on a Classic fare?', 'How much is Boston to Lisbon?', 'Is SK101 on time?', 'What does a second checked bag cost?', 'Do you fly to Mars?'];
-const ASK_ABOUT = { refunds: SAMPLES[0], changes: 'How much does it cost to change a Saver ticket?', 'cancel-24h': 'Can I cancel within 24 hours?', bereavement: 'Do you offer bereavement fares?',
-  'carry-on': 'How big can my carry-on be?', checked: SAMPLES[3], 'delayed-bags': 'What if my bag is lost or delayed?', 'we-cancel': 'What happens if you cancel my flight?',
-  'delay-care': 'Do you pay for a hotel if my flight is delayed overnight?', 'missed-connection': 'What if I miss my connection?', pets: 'Can I bring my dog?', wheelchairs: 'Do you help with wheelchairs?', 'unaccompanied-minors': 'Can my child fly alone?' };
-
-let state, trust, canVerify, open = null, lastEdit = null, due = 0, polling = false;
+let state, trust, canVerify, open = null, lastQuestion = null, due = 0, polling = false;
 const kept = [];
 
 async function api(path, body, retried = false) {
@@ -25,9 +21,7 @@ async function api(path, body, retried = false) {
   if (res.ok) return data;
   if (res.status === 410 && !retried) {
     // The server restarted or the session timed out. Start a new one, then repeat what the visitor asked for.
-    const hadEdits = state?.sandbox, fresh = await api('/api/state', undefined, true);
-    setState(fresh, false);
-    if (hadEdits) { $('notice').textContent = 'The demo started a new session, so your earlier edits were reset.'; if (path !== '/api/edit') { open = lastEdit = null; drawDocs(); } }
+    setState(await api('/api/state', undefined, true), false);
     return api(path, body, true);
   }
   throw new Error(typeof data.detail === 'string' ? data.detail : res.status >= 500 ? 'The demo is restarting. Try again in half a minute.' : 'That request was not accepted. Check the text and try again.');
@@ -36,11 +30,12 @@ const fail = e => { $('error').textContent = e.message; };
 const save = (name, data) => { const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
 
 const policyBody = ({ sha256, ...body }) => body;
-function setState(s, redrawDocs = true) {
+function setState(s, redrawDocs = true, undone = false) {
+  if (state?.sandbox && !s.sandbox && !undone) { $('notice').textContent = 'The demo started a new session, so your earlier changes were undone.'; open = lastQuestion = null; redrawDocs = true; }
   state = s; due = performance.now() + s.index_eta * 1000;
-  $('privacy').textContent = `Open any document, or select a rule to change it. Customers of a real agent couldn\'t edit the rules; it\'s here so you can test freshness. Your edits are visible only to you and disappear after ${s.idle_minutes} minutes without activity.`;
+  $('privacy').textContent = `Pick a change and publish it to see what happens while search catches up. Only you will see it, and it disappears after ${s.idle_minutes} minutes without activity. Customers of a real agent couldn\'t do this.`;
   $('reset').hidden = !s.sandbox;
-  if (redrawDocs) drawDocs(); drawLag();
+  if (redrawDocs) { drawDocs(); drawChanges(); } drawLag();
 }
 
 function drawLag() {
@@ -49,7 +44,7 @@ function drawLag() {
   const d = b[0], title = state.docs.find(x => x.doc === d.doc).title;
   const more = b.length > 1 ? ` ${b.length - 1} more ${b.length === 2 ? 'document is' : 'documents are'} waiting too.` : '';
   const now = el('button', { textContent: 'Update search now', onclick: () => api('/api/index-now', {}).then(setState).catch(fail) });
-  const q = lastEdit && ASK_ABOUT[lastEdit];
+  const q = lastQuestion;
   box.replaceChildren(
     el('p', {}, el('strong', { textContent: `${title} v${d.published} is published. Search still reads v${d.indexed}.` }), more, ' Ask now to see the gap. Real indexing here takes milliseconds, so this demo slows it down.'),
     el('div', { className: 'bar' }, el('i')),
@@ -72,7 +67,7 @@ function drawBook() {
     el('p', { textContent: 'The rulebook goes up one version each time a new document version takes effect. A released version can never change.' }),
     el('ul', {}, ...b.planned.map(p => el('li', {}, `Planned for ${p.effective_from}: ${p.change}`)),
       ...b.history.map(h => el('li', {}, el('strong', { textContent: `v${h.version}` }), ` ${h.effective_from}, added ${h.change} `, hash(h.root)))));
-  const get = el('button', { textContent: 'Download rulebook', onclick: () => save(`rulebook-v${st.version}${st.edit ? `-edit${st.edit}` : ''}.json`,
+  const get = el('button', { textContent: 'Download rulebook', onclick: () => save(`rulebook-v${st.version}${st.edit ? `-change${st.edit}` : ''}.json`,
     { envelope: b.envelope, docs: state.docs.map(d => ({ doc: d.doc, title: d.title, version: d.published, effective_from: d.effective_from, sections: d.sections })) }) });
   $('book').replaceChildren(
     el('p', { className: 'bookname' }, el('strong', { textContent: bookName(st) }), ' ', hash(st.root)),
@@ -86,29 +81,35 @@ function drawDocs() {
   drawBook();
   $('docs').replaceChildren(...state.docs.map(d => {
     const late = d.published !== d.indexed;
-    const ver = el('p', { className: 'ver' }, `v${d.published} `, hash(d.sha256), ` in effect since ${d.effective_from}${d.edited ? ' (your edit)' : ''}. `, late ? el('mark', { textContent: `Search reads v${d.indexed}` }) : null,
+    const ver = el('p', { className: 'ver' }, `v${d.published} `, hash(d.sha256), ` in effect since ${d.effective_from}${d.changed ? ' (your change)' : ''}. `, late ? el('mark', { textContent: `Search reads v${d.indexed}` }) : null,
       d.upcoming.length ? el('button', { className: 'link', textContent: `v${d.upcoming[0].version} starts ${d.upcoming[0].effective_from}`, onclick: () => openDocument(d.doc, d.upcoming[0].version, d.upcoming[0].sha256) }) : null);
-    return el('article', { className: 'doc' }, el('h3', {}, el('button', { className: 'link', textContent: d.title, title: 'Open this document', onclick: () => openDocument(d.doc, d.published, d.sha256) })), ver, ...d.sections.flatMap(s => {
-      const key = `${d.doc}/${s.id}`, isOpen = open === key, code = hash('');
-      sha(s.text).then(h => code.replaceWith(hash(h)));
-      const head = el('button', { className: 'sec', onclick: () => { open = isOpen ? null : key; drawDocs(); if (!isOpen) document.querySelector('.edit textarea').focus(); } }, el('span', { textContent: s.title }), code);
-      head.setAttribute('aria-expanded', isOpen);
-      return isOpen ? [head, editor(d, s)] : [head];
+    const view = quotes => openDocument(d.doc, d.published, d.sha256, [], quotes);
+    return el('article', { className: 'doc' }, el('h3', {}, el('button', { className: 'link', textContent: d.title, title: 'Open this document', onclick: () => view([]) })), ver, ...d.sections.map(s => {
+      const code = hash(''); sha(s.text).then(h => code.replaceWith(hash(h)));
+      return el('button', { className: 'sec', title: 'Open the document at this section', onclick: () => view([s.text]) }, el('span', { textContent: s.title }), code);
     }));
   }));
 }
-function editor(d, s) {
-  const area = el('textarea', { value: s.text, maxLength: state.max_text }); area.setAttribute('aria-label', s.title);
-  const msg = el('small', { textContent: `${state.edits_left} edits left` }), next = el('p', { className: 'ver' });
-  const preview = async () => { const t = area.value.trim().replace(/\s+/g, ' '), h = await sha(t); next.replaceChildren(...(t === s.text ? ['Change the text and its hash changes too.'] : ['Section hash will become ', hash(h)])); };
-  area.oninput = preview; preview();
-  const go = el('button', { className: 'primary', textContent: 'Publish new version', disabled: !state.edits_left });
-  go.onclick = async () => {
-    go.disabled = true; $('notice').textContent = '';
-    try { const r = await api('/api/edit', { doc: d.doc, section: s.id, text: area.value }); open = null; lastEdit = s.id; setState(r.state); $('lag').scrollIntoView({ block: 'nearest' }); }
-    catch (e) { msg.textContent = e.message; go.disabled = false; }
-  };
-  return el('div', { className: 'edit' }, area, next, el('div', { className: 'tools' }, go, msg));
+
+function drawChanges() {
+  const left = state.changes_left;
+  $('changes').replaceChildren(...state.changes.map(c => {
+    const picked = c.options.find(o => open === `${c.id}/${o.id}`);
+    const pick = o => el('button', { textContent: `${o.id === 'official' ? 'Back to' : 'Change to'} ${o.label[0].toLowerCase()}${o.label.slice(1)}`, onclick: () => { open = picked === o ? null : `${c.id}/${o.id}`; drawChanges(); } });
+    const row = el('article', { className: 'change' }, el('p', {}, el('strong', { textContent: c.label }), ` Now: ${c.now.label}`),
+      el('div', { className: 'tools' }, ...c.options.map(o => { const b = pick(o); b.setAttribute('aria-expanded', picked === o); return b; })));
+    if (picked) {
+      const msg = el('small', { textContent: left ? `${left} of your changes left` : 'No changes left. Undo them to start again.' });
+      const go = el('button', { className: 'primary', textContent: 'Publish this change', disabled: !left });
+      go.onclick = async () => {
+        go.disabled = true; $('notice').textContent = '';
+        try { const r = await api('/api/change', { change: c.id, option: picked.id }); open = null; lastQuestion = c.question; setState(r.state); $('lag').scrollIntoView({ block: 'nearest' }); }
+        catch (e) { msg.textContent = e.message; go.disabled = false; }
+      };
+      row.append(el('div', { className: 'diff' }, el('p', {}, 'Now ', el('del', { textContent: c.now.text })), el('p', {}, 'New ', el('ins', { textContent: picked.text })), el('div', { className: 'tools' }, go, msg)));
+    }
+    return row;
+  }));
 }
 
 async function ask(question) {
@@ -137,7 +138,7 @@ async function ticket({ envelope, salt }) {
     if (!canVerify) return stub.replaceChildren(el('p', { className: 'verdict', textContent: 'Not checked here' }), 'This browser can\'t check Ed25519 signatures. Download the receipt and use verify.py.');
     const v = await verify(env, trust), late = v.ok && v.late;
     root.classList.toggle('broken', !v.ok); root.classList.toggle('late', late);
-    stub.replaceChildren(el('p', { className: 'verdict', textContent: !v.ok ? 'Proof broken' : late ? 'Genuine, but outdated' : withheld ? 'Withheld, verified' : r.scope === 'sandbox' ? 'Verified, with your edits' : 'Verified' }),
+    stub.replaceChildren(el('p', { className: 'verdict', textContent: !v.ok ? 'Proof broken' : late ? 'Genuine, but outdated' : withheld ? 'Withheld, verified' : r.scope === 'sandbox' ? 'Verified, with your change' : 'Verified' }),
       el('ul', { className: 'checks' }, ...v.checks.map(c => el('li', { className: c.status === 'late' ? 'note' : c.status }, icon(c.status), el('span', {}, el('button', { className: 'link', textContent: c.label, onclick: () => explain(c.id) }), el('small', { textContent: c.detail }))))));
   };
   const tamper = el('button', { textContent: 'Try to alter it' });
@@ -155,7 +156,7 @@ async function ticket({ envelope, salt }) {
   };
   const explain = async id => { await toggle(true); const h = panel.querySelector(`[data-check="${id}"]`); h?.scrollIntoView({ block: 'center' }); h?.focus({ preventScroll: true }); };
   more.onclick = () => toggle(!panel);
-  const graph = await lineage(envelope, r, titles(), state.redactor);
+  const graph = await lineage(envelope, r, titles(), state.redactor, state.source_url);
   const line = el('button', { textContent: 'Hide lineage' }); line.setAttribute('aria-expanded', 'true');
   root.setLineage = on => { graph.hidden = !on; root.classList.toggle('lined', on); line.textContent = on ? 'Hide lineage' : 'Show lineage'; line.setAttribute('aria-expanded', on); };
   line.onclick = () => root.setLineage(graph.hidden);
@@ -182,12 +183,12 @@ async function explanation(env, r, salt) {
   const checks = [
     tag('receipt', part('', 'Receipt is unaltered', 'The whole receipt is signed. Change any character and the signature stops matching.',
       ['Receipt hash ', hash(await receiptHash(env))], `Number ${r.seq} in your session${r.prev ? ', linked to the one before it by hash' : ''}.`)),
-    tag('release', part('', 'Build and policy were approved', 'Before the agent runs, a separate release key signs a list of the exact code and settings allowed. This receipt was compared with that list.',
+    tag('release', part('', 'Build and policy were approved', 'The build and the policy are separate, and each has its own hash. The release process signs one list containing both. This receipt was compared with that list.',
       ['Agent build ', r.agent.build.version, ' ', hash(r.agent.build.sha256)], [`Policy “${p.label}” v${p.version} `, hash(r.policy.sha256)],
       'In this demo the server approves itself at start-up. In production that step belongs in a separate build system.')),
     tag('rulebook', part('', 'Rulebook is signed', 'All the policy documents together form one numbered rulebook, signed as a whole. Its hash covers the text of every section.',
       ['Searched ', bookName(idx), ' ', hash(idx.root)], ['Latest published was ', bookName(head), ' ', hash(head.root)],
-      r.scope === 'sandbox' ? 'The version with your edits is signed with the sandbox key, so the receipt is marked as not official.' : 'Signed with the official rulebook key.')),
+      r.scope === 'sandbox' ? 'The version with your change is signed with the sandbox key, so the receipt is marked as not official.' : 'Signed with the official rulebook key.')),
     tag('sources', part('', 'Answer matches its sources', 'Every statement must be backed by an exact quote from a rule or by signed live data, and every figure must appear in its source. This doesn\'t judge whether the best rule was chosen.',
       ...(answered ? r.answer.claims.map(c => { const s = r.evidence.sections.find(x => x.ref === c.evidence); return [`“${c.text}” is from `, ...(s ? [`${s.document} v${s.leaf.version}, ${s.leaf.title} `, hash(s.leaf.sha256)] : ['signed live data'])]; }) : ['Nothing was claimed, so there was nothing to match.']))),
     tag('fresh', part('', 'Freshness policy was followed', 'The policy says how current each kind of source must be. “Followed” means these limits were compared again with the signed evidence, not taken on trust.',
@@ -200,16 +201,16 @@ async function explanation(env, r, salt) {
       `Each search looks at the ${p.retrieval.top_k} closest sections.`)];
 
   const rows = [['Receipt', r.schema.split('/').pop(), await receiptHash(env)], ['Answer text', '', r.answer.sha256], ['Your question', '', r.question.commitment],
-    [`Rulebook searched`, `v${idx.version}${idx.edit ? ` edit ${idx.edit}` : ''}`, idx.root], ['Rulebook published', `v${head.version}${head.edit ? ` edit ${head.edit}` : ''}`, head.root],
+    [`Rulebook searched`, `v${idx.version}${idx.edit ? ` change ${idx.edit}` : ''}`, idx.root], ['Rulebook published', `v${head.version}${head.edit ? ` change ${head.edit}` : ''}`, head.root],
     ...r.evidence.sections.flatMap(s => [[`${s.document}, whole document`, `v${s.leaf.version}`, idx.docs[s.leaf.doc].sha256], [`${s.leaf.title}, section`, `v${s.leaf.version}`, s.leaf.sha256]]),
     ...await Promise.all(tools.map(async st => ['Live data result', `row ${st.result.row_version ?? st.result.fares?.[0]?.row_version ?? 'none'}`, await sha(canon(st.result))])),
-    ['Live data server', `v${rel.components.live_data_server.version}`, rel.components.live_data_server.sha256], ['Policy', `v${r.policy.version}`, r.policy.sha256], ['Agent build', `v${r.agent.build.version}`, r.agent.build.sha256],
+    ['Live data server', `v${rel.components.live_data_server.version}`, rel.components.live_data_server.sha256], ['Policy', `v${r.policy.version}`, r.policy.sha256], ['Agent build', `v${r.agent.build.version}`, r.agent.build.sha256], ['Git commit', '', r.agent.build.commit || 'Not recorded'],
     [r.agent.brain.model ? `Answered by ${r.agent.brain.model}` : 'Answered by offline rules, no language model', `v${r.agent.brain.version}`, r.agent.brain.sha256], ...(r.agent.brain.prompt_sha256 ? [['Model instructions', '', r.agent.brain.prompt_sha256]] : []),
     ['PII redactor', `v${r.redactor.version}`, r.redactor.sha256], [`Embedding model ${r.embedder.name}`, `v${r.embedder.version}`, r.embedder.sha256],
     ['Release approval', rel.schema.split('/').pop(), await receiptHash(r.release)], ['Public keys used to check', trust.schema.split('/').pop(), await sha(canon(trust))]];
   const removed = Object.entries(r.redactor.redacted).map(([k, n]) => `${n} ${k.toLowerCase().replace('_', ' ')}`).join(', ');
   return el('div', { className: 'explain' }, el('h3', { textContent: 'What each check means' }), el('div', { className: 'parts' }, ...checks),
-    el('h3', { textContent: 'Every version and hash' }), el('p', { textContent: `Hashes are SHA-256. Checked in this page by verifier v${VERSION}.` }),
+    el('h3', { textContent: 'Every version and hash' }), el('p', { textContent: `Hashes are SHA-256, except the Git commit, which is Git\'s own ID. Checked in this page by verifier v${VERSION}.` }),
     el('div', { className: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ...['Item', 'Version', 'Hash'].map(t => el('th', { textContent: t, scope: 'col' })))), el('tbody', {}, ...rows.map(([a, v, h]) => el('tr', {}, el('td', { textContent: a }), el('td', { textContent: v }), el('td', {}, el('code', { textContent: h }))))))),
     el('p', { textContent: `Your question is signed only as a salted hash. Your salt is ${salt}. The redactor removed ${removed || 'nothing'}.` }),
     el('details', {}, el('summary', { textContent: 'Full receipt as JSON' }), el('pre', { textContent: JSON.stringify(r, null, 2), tabIndex: 0 })));
@@ -217,7 +218,7 @@ async function explanation(env, r, salt) {
 
 $('ask').onsubmit = e => { e.preventDefault(); ask($('q').value); };
 $('samples').append(...SAMPLES.map(s => el('button', { type: 'button', textContent: s, onclick: () => ask(s) })));
-$('reset').onclick = () => api('/api/reset', {}).then(s => { open = lastEdit = null; setState(s); }).catch(fail);
+$('reset').onclick = () => api('/api/reset', {}).then(s => { open = lastQuestion = null; setState(s, true, true); }).catch(fail);
 $('all').onclick = () => save('receipts.json', kept.map(({ envelope, salt }) => ({ envelope, salt })));
 try {
   [trust, canVerify] = [await api('/.well-known/proof-agent-trust.json'), await supported()];

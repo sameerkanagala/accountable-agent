@@ -17,7 +17,7 @@ It works offline with no model: a small rules engine quotes the corpus. Set `ANT
 ## A two-minute demo
 
 1. Ask "Can I get a refund on a Classic fare?" The answer is $90, from Fare rules v2.
-2. In the rulebook, open "Refunds after 24 hours", change $90 to $45 and publish. That is v3.
+2. Under "Simulate a rule change", pick Classic refund fee, change it to $45 and publish. That is v3 in your private copy.
 3. Ask again within 20 seconds. Search still reads v2, so the answer depends on the policy you pick:
    - **Hold the answer** withholds it and says why.
    - **Re-read first** updates the index, then answers $45.
@@ -26,7 +26,17 @@ It works offline with no model: a small rules engine quotes the corpus. Set `ANT
 
 ## Lineage
 
-Every answer shows a graph of what led to it: your question and the redactor; the rulebook, search, document and section it read; live data; and the approval, build and policy that governed it. Each box shows its version and the start of its hash, and opens the document or details behind it. The graph is drawn from the signed receipt alone.
+Every answer shows a graph of what led to it, with six kinds of box, each with its own colour and icon: document, data, code, policy, decision and result. Boxes show only a title. Select one to see its details and hash, and to open the document behind it. Select a kind in the legend to pick it out.
+
+The build and the policy are separate, and each has its own hash. They meet at the release, which signs both hashes in one list:
+
+```
+Git commit -> agent build --+
+                            +--> release approved --> decisions --> answer --> receipt
+freshness policy -----------+
+```
+
+The three decision boxes (Relevant? Up to date? Has evidence?) are the policy's checks grouped into plain questions, with the results recorded in the signed receipt.
 
 The rulebook, each policy document (any version) and the freshness policy open as pages you can print or save as PDF, with the quoted passage highlighted. The page hashes the document text again each time and says whether it matches.
 
@@ -45,7 +55,7 @@ Publishing a rule takes effect at once, but search needs time to index it. The p
 
 ## Versions and hashes
 
-- **Rulebook**: all documents together, as one numbered version with one hash. It goes up by one each time a document version takes effect. A visitor's edit shows as "v5, your edit 1".
+- **Rulebook**: all documents together, as one numbered version with one hash. It goes up by one each time a document version takes effect. A simulated change shows as "v5, your change 1".
 - **Document and section**: each has its own hash, shown in the page and recomputed there from the text.
 - **Everything else**: build, policy, answerer, redactor, embedding model and live data server each have a version and hash, checked against the signed release.
 
@@ -78,6 +88,7 @@ Get `trust.json` (public keys) through a channel you trust, not from whoever han
 
 ## Changing things
 
+- **Prepared changes**: edit `proofagent/changes.json`. Each one swaps a single sentence, and the `official` text must match the rulebook word for word. If that rule later changes, the option disappears instead of breaking.
 - **Corpus**: add `corpus/<doc>/v<N>.md` with an `effective_from` date. Released document and rulebook versions are locked: editing one, removing one or backdating a new one stops the agent from starting. Commit the updated `corpus.lock.json` that `setup` writes.
 - **Policy, code, redactor, embedding model**: until you run `setup` again to approve the change, new receipts fail "Build and policy were approved". The Claude model name is recorded in each receipt but is not part of the approval.
 - **Live data**: replace the SQLite functions in `fares_server.py`. Keep `attest()`.
@@ -86,7 +97,7 @@ Tests: `pip install -r requirements-dev.txt && python -m pytest`
 
 ## Putting the demo on the public internet
 
-Visitors' edits stay in memory: at most 8 edits each, 5 versions per document, 300 visitors, gone after 20 idle minutes. Any snapshot with a visitor's text is signed by a separate **sandbox** key, so it can never verify as official.
+Visitors can't write rules. They pick from the prepared changes in `proofagent/changes.json`, and the server accepts only a change's id, never text. Their changes stay in memory: at most 8 each, 5 versions per document, 300 visitors, gone after 20 idle minutes. Any snapshot with a simulated change is signed by a separate **sandbox** key, so it can never verify as official.
 
 - Run one process, behind HTTPS with a request-size limit. The browser check needs HTTPS or localhost.
 - Keep `keys/` in a persistent secret store, or old receipts stop verifying after a redeploy.
@@ -94,7 +105,7 @@ Visitors' edits stay in memory: at most 8 edits each, 5 versions per document, 3
 - On Railway: attach a volume at `/keys`, set `RAILWAY_RUN_UID=0` so the app can write to it, and set `PORT=8000` to match the domain's target port.
 - With Claude enabled, set a spend limit. The built-in limits are 12 questions a minute per visitor and 240 overall.
 
-Settings: `INDEX_LAG_S`, `SESSION_IDLE_S`, `MAX_SESSIONS`, `ASKS_PER_MIN`, `GLOBAL_ASKS_PER_MIN`, `SECURE_COOKIE`, `PROOFAGENT_KEYS`.
+Settings: `INDEX_LAG_S`, `SESSION_IDLE_S`, `MAX_SESSIONS`, `ASKS_PER_MIN`, `GLOBAL_ASKS_PER_MIN`, `SECURE_COOKIE`, `PROOFAGENT_KEYS`. The Git commit comes from `RAILWAY_GIT_COMMIT_SHA`, or `SOURCE_COMMIT` on other hosts. If the repository is public, set `SOURCE_URL` to its GitHub address and the graph links to the commit.
 
 ## What a receipt does not prove
 

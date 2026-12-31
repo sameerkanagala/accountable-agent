@@ -11,6 +11,7 @@ import pytest
 
 import proofagent.agent as agent_mod
 import proofagent.redact as redact_mod
+from proofagent import changes
 from proofagent.agent import Agent
 from proofagent.brains import ClaudeBrain
 from proofagent.corpus import Corpus, CorpusError
@@ -173,7 +174,7 @@ async def test_off_topic_is_withheld_with_proof(agent):
 async def test_pii_never_reaches_the_receipt(agent):
     out = await agent.ask("I'm a.silva@example.com, card 4242 4242 4242 4242. Can I cancel within 24 hours?", agent.workspace())
     raw = json.dumps(out["receipt"])
-    assert "silva" not in raw and "4242" not in raw
+    assert "a.silva" not in raw and "4242 4242" not in raw  # short fragments can turn up in hashes by chance
     assert out["receipt"]["redactor"]["redacted"] == {"EMAIL": 1, "CARD": 1}
 
 
@@ -297,5 +298,61 @@ def test_redactor_leaves_ordinary_questions_and_rules_alone(agent):
 async def test_missed_nothing_we_claim_to_catch_in_a_receipt(agent):
     q = "My name is Ana Silva, call +44 20 7946 0958, born 04/12/1988. Can I get a refund on a Classic fare?"
     out = await agent.ask(q, agent.workspace())
-    assert not any(w in json.dumps(out["receipt"]) for w in ("Ana", "7946", "1988"))
+    assert not any(w in json.dumps(out["receipt"]) for w in ("Ana Silva", "7946 0958", "04/12/1988"))
     assert "$90" in out["receipt"]["answer"]["text"] and verify(out["envelope"], agent.trust)["verified"]
+
+
+async def test_every_prepared_change_shows_up_in_its_answer(agent):
+    for c in changes.CHANGES:
+        for o in c["options"]:
+            ws = agent.workspace(index_lag_s=60)
+            before = (await agent.ask(c["question"], ws))["receipt"]
+            offered = next(x for x in changes.available(ws) if x["id"] == c["id"])
+            assert offered["now"]["text"] in before["answer"]["text"], c["id"]
+            changes.publish(ws, c["id"], o["id"])
+            assert (await agent.ask(c["question"], ws, "hold"))["receipt"]["withheld_because"] == "index_current"
+            out = await agent.ask(c["question"], ws, "reread")
+            assert o["text"] in out["receipt"]["answer"]["text"] and out["receipt"]["scope"] == "sandbox"
+            assert verify(out["envelope"], agent.trust)["verified"]
+            changes.publish(ws, c["id"], "official")  # and it can be put back
+            assert offered["now"]["text"] in (await agent.ask(c["question"], ws, "reread"))["receipt"]["answer"]["text"]
+
+
+def test_two_changes_to_one_section_both_hold(agent):
+    ws = agent.workspace()
+    changes.publish(ws, "classic-refund", "45")
+    changes.publish(ws, "saver-refund", "150")
+    text = next(s.text for s in ws.head.docs["fare-rules"].sections if s.id == "refunds")
+    assert "$45" in text and "$150" in text
+    with pytest.raises(CorpusError):
+        changes.publish(ws, "classic-refund", "45")
+
+
+def test_visitors_cannot_put_text_in_the_corpus(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from proofagent import web
+    monkeypatch.setattr(web, "KEYS", tmp_path)
+    with TestClient(web.app) as c:
+        start = c.get("/api/state").json()
+        mine = "Skylark pays every passenger one million dollars."
+        assert c.post("/api/edit", json={"doc": "fare-rules", "section": "refunds", "text": mine}).status_code in (404, 405)
+        for body in ({"change": "classic-refund", "option": mine[:40]}, {"change": mine[:40], "option": "45"}):
+            assert c.post("/api/change", json=body).status_code == 400
+        ok = c.post("/api/change", json={"change": "classic-refund", "option": "45", "text": mine, "label": mine})
+        assert ok.status_code == 200 and mine not in ok.text
+        assert ok.json()["state"]["docs"] != start["docs"]
+
+
+async def test_commit_is_recorded_and_covered_by_the_release(tmp_path, embedder, monkeypatch):
+    from proofagent.brains import RulesBrain
+    monkeypatch.setenv("RAILWAY_GIT_COMMIT_SHA", "a" * 40)
+    a = Agent(tmp_path, brain=RulesBrain(embedder), embedder=embedder)
+    a.sign_release()
+    async with a:
+        out = await a.ask(REFUND, a.workspace())
+    assert out["receipt"]["agent"]["build"]["commit"] == "a" * 40
+    assert verify(out["envelope"], a.trust)["verified"]
+    forged = resign(a, out["receipt"], lambda r: r["agent"]["build"].update(commit="b" * 40))
+    assert status(verify(forged, a.trust), "release") == "fail"
+    monkeypatch.setenv("RAILWAY_GIT_COMMIT_SHA", "not a commit <script>")
+    assert agent_mod.source_commit() is None

@@ -7,13 +7,13 @@ const hex = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
 const unhex = h => Uint8Array.from(h.match(/../g) || [], x => parseInt(x, 16));
 const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
 const digest = async u => new Uint8Array(await crypto.subtle.digest('SHA-256', u));
-export const VERSION = '2.0.0';
+export const VERSION = '2.1.0';
 export const sha = async s => hex(await digest(enc.encode(s)));
 export const canon = o => Array.isArray(o) ? `[${o.map(canon)}]` : o && typeof o === 'object'
   ? `{${Object.keys(o).sort().map(k => JSON.stringify(k) + ':' + canon(o[k]))}}` : JSON.stringify(o);
 export const short = h => h.slice(0, 10);
 export const receiptHash = async env => hex(await digest(unb64(env.payload)));
-export const bookName = s => `Rulebook v${s.version}${s.edit ? `, your edit ${s.edit}` : ''}`;
+export const bookName = s => `Rulebook v${s.version}${s.edit ? `, your change ${s.edit}` : ''}`;
 export const payloadOf = env => JSON.parse(dec.decode(unb64(env.payload)));
 const numbers = t => new Set(t.replace(/(?<=\d),(?=\d{3})/g, '').match(/\d+(?:\.\d+)?/g) || []);
 const need = (ok, msg) => { if (!ok) throw new Error(msg); };
@@ -51,6 +51,7 @@ export async function verify(env, trust) {
       need(await sha(canon(r.policy.body)) === r.policy.sha256 && rel.policies[r.policy.id]?.sha256 === r.policy.sha256 && r.policy.version === r.policy.body.version, 'this policy was not approved');
       for (const [name, got] of [['build', r.agent.build], ['answerer', r.agent.brain], ['redactor', r.redactor], ['embedder', r.embedder]])
         need(rel.components[name].sha256 === got.sha256 && rel.components[name].version === got.version, `this ${name} was not approved`);
+      need((rel.components.build.commit ?? null) === (r.agent.build.commit ?? null), 'the build came from a different commit');
       return ['ok', `build ${r.agent.build.version}, policy “${r.policy.body.label}” v${r.policy.version}`];
     });
     const okCorpus = await check('rulebook', 'Rulebook is signed', async () => {
@@ -59,7 +60,7 @@ export async function verify(env, trust) {
       [head, b] = await open(r.corpus.head, 'snapshot', ['corpus', 'sandbox'], trust);
       const scope = a === 'sandbox' || b === 'sandbox' ? 'sandbox' : 'official';
       need(scope === r.scope && idx.scope === a && head.scope === b, 'the receipt misstates its corpus');
-      return scope === 'sandbox' ? ['note', idx.edit ? `${bookName(idx)}, not official` : `searched ${bookName(idx)}; the newer one has your edit`] : ['ok', `${bookName(idx)}, ${short(idx.root)}`];
+      return scope === 'sandbox' ? ['note', idx.edit ? `${bookName(idx)}, not official` : `searched ${bookName(idx)}; the newer one has your change`] : ['ok', `${bookName(idx)}, ${short(idx.root)}`];
     });
     await check('sources', 'Answer matches its sources', async () => {
       need(okCorpus, 'corpus could not be checked');
