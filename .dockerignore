@@ -10,3 +10,4 @@ app.log
 .github
 ci
 tests
+docs
