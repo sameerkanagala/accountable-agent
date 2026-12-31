@@ -67,14 +67,14 @@ jobs:
         if: always()
         run: docker logs keeper; docker logs app
       - name: SBOM (SPDX)
-        uses: anchore/sbom-action@cbc38865ddc58538a945a03d89c790e960422bf2 # v0.24.4
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: proof-agent:ci
           format: spdx-json
           output-file: sbom.spdx.json
           upload-artifact: false
       - name: SBOM (CycloneDX)
-        uses: anchore/sbom-action@cbc38865ddc58538a945a03d89c790e960422bf2 # v0.24.4
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: proof-agent:ci
           format: cyclonedx-json
@@ -87,7 +87,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Fail on critical vulnerabilities that have a fix
-        uses: anchore/scan-action@82049099348cd4edcc94d22cafd8f1e9f8493321 # v7.4.3
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           sbom: sbom.spdx.json
           output-format: table
