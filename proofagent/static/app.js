@@ -222,8 +222,11 @@ $('all').onclick = () => save('receipts.json', kept.map(({ envelope, salt }) => 
 try {
   [trust, canVerify] = [await api('/.well-known/proof-agent-trust.json'), await supported()];
   const s = await api('/api/state');
+  // The options are released together. If one ever moves ahead, show each version beside its option instead.
+  const oneVersion = new Set(s.policies.map(p => p.version)).size === 1;
+  if (oneVersion) $('policyname').textContent = `Freshness policy v${s.policies[0].version}`;
   $('policies').append(...s.policies.map(p => el('label', {}, el('input', { type: 'radio', name: 'policy', value: p.id, checked: p.id === 'hold' }),
-    el('span', {}, el('strong', { textContent: p.label }), ` v${p.version} `, hash(p.sha256), el('small', {}, p.summary + ' ', el('button', { type: 'button', className: 'link', textContent: 'Read the policy', onclick: e => { e.preventDefault(); openPolicy(policyBody(p), p.sha256); } }))))));
+    el('span', {}, el('strong', { textContent: p.label }), oneVersion ? ' ' : ` v${p.version} `, hash(p.sha256), el('small', {}, p.summary + ' ', el('button', { type: 'button', className: 'link', textContent: 'Read the policy', onclick: e => { e.preventDefault(); openPolicy(policyBody(p), p.sha256); } }))))));
   $('livelimit').textContent = s.policies[0].freshness.max_tool_age_s;
   setState(s);
 } catch (e) { fail(e); }
