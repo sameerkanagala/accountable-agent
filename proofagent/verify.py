@@ -17,6 +17,7 @@ from datetime import datetime
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+VERSION = "2.0.0"  # reads receipt formats v1 and v2
 OK, FAIL, NOTE = "ok", "fail", "note"
 
 
@@ -30,6 +31,11 @@ def _sha(d) -> str:
 
 def _numbers(t: str) -> set[str]:
     return set(re.findall(r"\d+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d{3})", "", t)))
+
+
+def _rulebook(s: dict) -> str:
+    name = f"rulebook v{s['version']}" if "version" in s else "rulebook"
+    return name + (f" with visitor edit {s['edit']}" if s.get("edit") else "") + f", {s['root'][:10]}"
 
 
 def _time(s: str) -> float:
@@ -92,13 +98,13 @@ def verify(envelope: dict, trust: dict, question: str | None = None, salt: str |
 
     def signature():
         box["r"], _ = open_envelope(envelope, "receipt", ("agent",), trust)
-        need(box["r"]["schema"] == "proofagent.receipt/v1", "unknown receipt version")
-        return "signed by the agent key"
+        need(box["r"]["schema"] in ("proofagent.receipt/v1", "proofagent.receipt/v2"), "unknown receipt version")
+        return f"signed by the agent key, sha256 {_sha(base64.b64decode(envelope['payload']))[:10]}"
 
     if not check("signature", "Receipt is unaltered", signature):
         return {"verified": False, "checks": checks, "receipt": None}
     r = box["r"]
-    answered = r["outcome"] == "answered"
+    answered, v2 = r["outcome"] == "answered", r["schema"].endswith("/v2")
 
     def answer():
         a = r["answer"]
@@ -112,13 +118,24 @@ def verify(envelope: dict, trust: dict, question: str | None = None, salt: str |
         rel, _ = open_envelope(r["release"], "release", ("release",), trust)
         p = r["policy"]
         need(_sha(_canon(p["body"])) == p["sha256"], "policy does not match its hash")
-        for name, got, want in (
-            ("agent build", r["agent"]["build"]["sha256"], rel["build_sha256"]),
-            ("policy", p["sha256"], rel["policies"].get(p["body"]["id"])),
-            ("redactor", r["redactor"]["sha256"], rel["redactor_sha256"]),
-            ("embedding model", r["embedder"]["sha256"], rel["embedder_sha256"])):
-            need(got == want, f"{name} is not the approved one")
-        return f"build {rel['build_sha256'][:10]}, policy {p['body']['id']} v{p['body']['version']}"
+        build = r["agent"]["build"]
+        if v2:
+            need(rel["schema"] == "proofagent.release/v2", "the approval is in an older format than the receipt")
+            box["rel"] = rel
+            need((p["id"], p["version"]) == (p["body"]["id"], p["body"]["version"]), "policy version is misstated")
+            pairs = [("agent build", build, rel["components"]["build"]), ("policy", p, rel["policies"].get(p["id"])),
+                     ("answerer", r["agent"]["brain"], rel["components"]["answerer"]),
+                     ("redactor", r["redactor"], rel["components"]["redactor"]),
+                     ("embedding model", r["embedder"], rel["components"]["embedder"])]
+            for name, got, want in pairs:
+                need(want and (got["version"], got["sha256"]) == (want["version"], want["sha256"]), f"{name} is not the approved one")
+        else:
+            for name, got, want in (("agent build", build["sha256"], rel["build_sha256"]),
+                                    ("policy", p["sha256"], rel["policies"].get(p["body"]["id"])),
+                                    ("redactor", r["redactor"]["sha256"], rel["redactor_sha256"]),
+                                    ("embedding model", r["embedder"]["sha256"], rel["embedder_sha256"])):
+                need(got == want, f"{name} is not the approved one")
+        return f"build {build['version']} {build['sha256'][:10]}, policy {p['body']['id']} v{p['body']['version']} {p['sha256'][:10]}"
 
     def corpus():
         idx, r1 = open_envelope(r["corpus"]["index"], "snapshot", ("corpus", "sandbox"), trust)
@@ -126,10 +143,11 @@ def verify(envelope: dict, trust: dict, question: str | None = None, salt: str |
         need(idx["scope"] == r1 and head["scope"] == r2, "snapshot scope does not match its key")
         scope = "sandbox" if "sandbox" in (r1, r2) else "official"
         need(r["scope"] == scope, "receipt misstates where its corpus came from")
+        need(not v2 or all(s["schema"] == "proofagent.snapshot/v2" for s in (idx, head)), "rulebook has no version")
         box["idx"], box["head"] = idx, head
         if scope == "sandbox":
-            return NOTE, "contains a visitor's edits, not official policy"
-        return f"official, root {idx['root'][:10]}"
+            return NOTE, f"searched {_rulebook(idx)}; published {_rulebook(head)}; visitor edits are not official policy"
+        return f"official {_rulebook(idx)}"
 
     def sections():
         ss = r["evidence"]["sections"]
@@ -146,8 +164,11 @@ def verify(envelope: dict, trust: dict, question: str | None = None, salt: str |
         for t in r["evidence"]["tools"]:
             st, _ = open_envelope(t["attestation"], "tool-result", ("fares",), trust)
             need(st["request_id"] == r["receipt_id"], "live data was fetched for a different answer")
+            if v2:
+                want, got = box["rel"]["components"]["live_data_server"], st["server"]
+                need((got["version"], got["source_sha256"]) == (want["version"], want["sha256"]), "the live data server is not the approved one")
             box["tools"][t["ref"]] = st
-            out.append(f"{st['server']['name']} {st['tool']} at {st['observed_at'][11:19]} UTC")
+            out.append(f"{st['server']['name']} v{st['server']['version']} {st['tool']} at {st['observed_at'][11:19]} UTC")
         return ", ".join(out) or "none used"
 
     def grounded():
@@ -188,15 +209,17 @@ def verify(envelope: dict, trust: dict, question: str | None = None, salt: str |
             need(any(not d["pass"] for d in r["policy"]["decisions"]), "withheld without a reason")
         if late and answered:
             return NOTE, f"answered from an outdated index ({', '.join(sorted(late))}); this policy allows it"
-        return f"{len(recorded)} rules re-checked" + ("" if answered else f", stopped by {r['withheld_because']}")
+        fresh = [] if late else [f"searched the latest {_rulebook(box['idx'])}" if not behind else "cited documents are the latest published"]
+        fresh += [f"live data {max(0, issued - _time(st['observed_at'])):.1f}s old, limit {body['freshness']['max_tool_age_s']}s" for st in box["tools"].values()]
+        return f"{len(recorded)} rules re-checked; " + "; ".join(fresh or ["held because a newer rule is not searchable yet"]) + ("" if answered else f", stopped by {r['withheld_because']}")
 
     check("answer", "Answer matches its hash", answer)
     check("release", "Build and policy were approved", release)
-    if check("corpus", "Corpus version is signed", corpus):
-        check("sections", "Cited sections are in that version", sections)
+    if check("corpus", "Rulebook is signed", corpus):
+        check("sections", "Cited sections are in that rulebook", sections)
         if check("tools", "Live data is signed by its source", tools):
             check("grounded", "Claims match their sources", grounded)
-            check("policy", "Policy was followed", policy)
+            check("policy", "Freshness and answer policy was followed", policy)
 
     if question is not None and salt is not None:
         check("question", "Your question is the one asked", lambda: need(
@@ -225,6 +248,23 @@ def verify_chain(envelopes: list[dict]) -> str | None:
     return None
 
 
+def verify_rulebook(bundle: dict, trust: dict) -> dict:
+    """Recompute every section, document and rulebook hash from the text itself."""
+    st, role = open_envelope(bundle["envelope"], "snapshot", ("corpus", "sandbox"), trust)
+    level, docs = [], {}
+    for d in sorted(bundle["docs"], key=lambda d: d["doc"]):
+        parts = [[s["id"], s["title"], _sha(s["text"])] for s in d["sections"]]
+        docs[d["doc"]] = {"version": d["version"], "sha256": _sha(_canon([d["doc"], d["title"], d["version"], d["effective_from"], parts]))}
+        level += [hashlib.sha256(b"\x00" + _canon({"doc": d["doc"], "version": d["version"], "effective_from": d["effective_from"],
+                                                   "section": i, "title": t, "sha256": h})).digest() for i, t, h in parts]
+    need(docs == st["docs"], "a document does not match its signed hash")
+    while len(level) > 1:
+        level = [hashlib.sha256(b"\x01" + level[i] + level[i + 1]).digest() if i + 1 < len(level) else level[i]
+                 for i in range(0, len(level), 2)]
+    need(level[0].hex() == st["root"], "the rulebook does not match its signed hash")
+    return st
+
+
 def report(result: dict) -> str:
     marks = {OK: "PASS", FAIL: "FAIL", NOTE: "NOTE"}
     lines = [f"  {marks[c['status']]}  {c['label']}" + (f" ({c['detail']})" if c["detail"] else "") for c in result["checks"]]
@@ -233,15 +273,30 @@ def report(result: dict) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Verify a proof-agent receipt offline.")
-    ap.add_argument("receipt", help="one receipt, or a downloaded list of them")
+    ap.add_argument("receipt", nargs="?", help="one receipt, or a downloaded list of them")
+    ap.add_argument("--rulebook", help="a downloaded rulebook, to check its text against its signed hash")
+    ap.add_argument("--version", action="version", version=VERSION)
     ap.add_argument("--trust", required=True, help="public keys, obtained separately from the receipt")
     ap.add_argument("--question", help="original wording, to check it against the receipt")
     ap.add_argument("--salt")
     a = ap.parse_args(argv)
-    with open(a.receipt, encoding="utf-8") as f:
-        data = json.load(f)
+    if not a.receipt and not a.rulebook:
+        ap.error("give a receipt, a --rulebook, or both")
     with open(a.trust, encoding="utf-8") as f:
         trust = json.load(f)
+    book = None
+    if a.rulebook:
+        with open(a.rulebook, encoding="utf-8") as f:
+            try:
+                book = verify_rulebook(json.load(f), trust)
+            except (Bad, KeyError, TypeError, ValueError) as e:
+                print(f"RULEBOOK NOT VERIFIED: {e}")
+                return 1
+        print(f"RULEBOOK VERIFIED: {book['scope']} {_rulebook(book)}\n")
+        if not a.receipt:
+            return 0
+    with open(a.receipt, encoding="utf-8") as f:
+        data = json.load(f)
     items = data if isinstance(data, list) else [data]
     good = True
     for item in items:
@@ -249,6 +304,9 @@ def main(argv=None) -> int:
         res = verify(env, trust, a.question, a.salt or item.get("salt"))
         good &= res["verified"]
         if res["receipt"]:
+            if book:
+                used = json.loads(base64.b64decode(res["receipt"]["corpus"]["index"]["payload"]))["root"]
+                print("Uses this rulebook: " + ("yes" if used == book["root"] else f"no, it used {used[:10]}"))
             print(f"Receipt {res['receipt']['receipt_id']}\n  {res['receipt']['answer']['text']}\n")
         print(report(res) + "\n")
     if len(items) > 1 and good:

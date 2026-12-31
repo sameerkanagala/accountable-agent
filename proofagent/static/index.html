@@ -11,6 +11,7 @@
 <header>
   <h1>Skylark Air help desk</h1>
   <p>Every answer comes with a signed receipt showing which rule version, live data and settings produced it. Skylark is a fictional airline.</p>
+  <p class="jump">Answering from <a id="booklink" href="#rulebook">the rulebook</a>, which you can read and edit.</p>
 </header>
 <main>
   <section class="desk" aria-label="Ask a question">
@@ -22,23 +23,28 @@
       </div>
       <div id="samples" class="samples"></div>
       <fieldset>
-        <legend>If a rule has changed but search hasn't caught up</legend>
+        <legend>Freshness policy</legend>
+        <p>A published rule applies at once, but search needs time to index it. In between, the agent could quote the old rule. Choose what it does then:</p>
         <div id="policies"></div>
+        <p>Live fares and flight status have their own limit under every option: they must be read within <span id="livelimit">30</span> seconds of the answer, or they aren't used.</p>
       </fieldset>
       <p id="error" role="alert"></p>
+      <p id="notice" role="status"></p>
     </form>
     <div id="answers" aria-live="polite"></div>
     <p id="empty">Answers appear here. Try a question, then edit a rule and ask the same thing again before search catches up.</p>
     <button id="all" hidden>Download all receipts</button>
   </section>
-  <section class="rules" aria-label="Rulebook">
+  <section class="rules" id="rulebook" aria-label="Rulebook">
     <h2>Rulebook</h2>
+    <div id="book"></div>
     <p id="privacy"></p>
     <div id="lag" hidden></div>
     <div id="docs"></div>
     <button id="reset" hidden>Discard my edits</button>
   </section>
 </main>
+<dialog id="sheet" aria-label="Document"></dialog>
 <script type="module" src="/static/app.js"></script>
 </body>
 </html>

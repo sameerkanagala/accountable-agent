@@ -23,6 +23,7 @@ Built and tested on Python 3.13.
 - `fares_server.py`: MCP server. Signs each result.
 - `crypto.py`: keys, DSSE envelopes, canonical JSON, Merkle tree.
 - `verify.py` and `static/verify.js`: two independent verifiers.
+- `static/lineage.js`: document pages and the lineage graph, built only from the signed receipt.
 - `web.py`: demo server, sessions and limits.
 
 ## Rules that keep the proof honest
@@ -33,10 +34,13 @@ Built and tested on Python 3.13.
 - Redaction runs before embedding, model calls, logging and signing. Never log or store the raw question.
 - A snapshot containing visitor text is signed with the sandbox key, never the corpus key.
 - Visitor state stays in memory and bounded.
+- Everything in a receipt has a version and a hash. Bump the `VERSION` constant (or policy `version`) when you change that part.
+- Old receipts must keep verifying. For a new receipt format, add a schema version and keep `tests/receipt_v1.json` passing.
+- Text in the page that states a limit must be built from the signed policy, not typed in.
 - Never edit a released `corpus/<doc>/vN.md`; add the next version. `corpus.lock.json` enforces this.
 - Never commit `keys/` or `receipts/`.
 
-After changing any `proofagent/*.py`, `requirements.txt` or `policies/*.json`, new receipts fail "Build and policy were approved" until `setup` is run again. That is intended. Re-run it once the change is reviewed; don't weaken the check.
+After changing any `proofagent/*.py`, `proofagent/static/*`, `requirements.txt` or `policies/*.json`, new receipts fail "Build and policy were approved" until `setup` is run again. That is intended. Re-run it once the change is reviewed; don't weaken the check.
 
 ## Not done yet
 

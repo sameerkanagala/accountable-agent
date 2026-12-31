@@ -1,7 +1,8 @@
 {
   "id": "reread",
-  "version": 1,
+  "version": 2,
   "label": "Re-read first",
+  "summary": "If search is behind, index the new version first, then answer from it.",
   "retrieval": {
     "min_cosine": 0.4,
     "top_k": 4

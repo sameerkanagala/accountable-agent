@@ -12,7 +12,7 @@ from pathlib import Path
 
 from mcp import Client, StdioServerParameters
 
-from . import __version__, redact
+from . import __version__, brains, fares_server, redact
 from .corpus import Corpus, Snapshot, Workspace, now_iso
 from .crypto import Signer, canon, ensure_keys, open_unverified, sha256
 from .embed import Embedder
@@ -28,7 +28,8 @@ def numbers(text: str) -> set[str]:
 
 def build_digest() -> dict:
     """Hash of the code that is actually running, plus the pinned dependency list."""
-    files = sorted(Path(__file__).parent.glob("*.py")) + [ROOT / "requirements.txt"]
+    pkg = Path(__file__).parent
+    files = sorted([*pkg.glob("*.py"), *pkg.glob("static/*.*")]) + [ROOT / "requirements.txt"]
     manifest = {str(p.relative_to(ROOT)): sha256(p.read_bytes()) for p in files}
     return {"name": "proof-agent", "version": __version__, "sha256": sha256(canon(manifest))}
 
@@ -38,13 +39,21 @@ def load_policies() -> dict[str, dict]:
     return {p["id"]: p for p in ps}
 
 
+def pick(identity: dict) -> dict:
+    return {k: identity[k] for k in ("version", "sha256")}
+
+
 def release_statement(policies: dict, embedder, lock: dict) -> dict:
     return {
-        "schema": "proofagent.release/v1",
-        "build_sha256": build_digest()["sha256"],
-        "policies": {k: sha256(canon(p)) for k, p in policies.items()},
-        "redactor_sha256": redact.identity()["sha256"],
-        "embedder_sha256": embedder.sha256,
+        "schema": "proofagent.release/v2",
+        "components": {
+            "build": pick(build_digest()),
+            "answerer": {"version": brains.VERSION, "sha256": brains.SOURCE_SHA256},
+            "redactor": pick(redact.identity()),
+            "embedder": {"version": embedder.version, "sha256": embedder.sha256},
+            "live_data_server": {"version": fares_server.VERSION, "sha256": sha256(Path(fares_server.__file__).read_bytes())},
+        },
+        "policies": {k: {"version": p["version"], "sha256": sha256(canon(p))} for k, p in policies.items()},
         "corpus_lock_sha256": sha256(canon(lock)),
     }
 
@@ -112,8 +121,7 @@ class Agent:
         rel = self.keys_dir / "release.json"
         self.release = json.loads(rel.read_text()) if rel.exists() else None
         if brain is None:
-            from .brains import ClaudeBrain, RulesBrain
-            brain = ClaudeBrain() if os.environ.get("ANTHROPIC_API_KEY") else RulesBrain(self.embedder)
+            brain = brains.ClaudeBrain() if os.environ.get("ANTHROPIC_API_KEY") else brains.RulesBrain(self.embedder)
         self.brain, self.fares = brain, None
 
     def sign_release(self):
@@ -123,10 +131,6 @@ class Agent:
         self.release = Signer.load("release", self.keys_dir).sign(
             "release", release_statement(self.policies, self.embedder, lock))
         (self.keys_dir / "release.json").write_text(json.dumps(self.release, indent=2))
-
-    def released(self) -> bool:
-        return bool(self.release) and open_unverified(self.release) == release_statement(
-            self.policies, self.embedder, self.corpus.lock())
 
     async def __aenter__(self):
         self._stack = AsyncExitStack()
@@ -171,7 +175,7 @@ class Agent:
             text = " ".join(c["text"] for c in claims)
 
         receipt = {
-            "schema": "proofagent.receipt/v1",
+            "schema": "proofagent.receipt/v2",
             "receipt_id": receipt_id, "seq": seq, "prev": prev, "issued_at": now_iso(issued),
             "scope": "sandbox" if index.sandbox or head.sandbox else "official",
             # The original wording is never stored: only a salted hash that the asker can open.
@@ -183,9 +187,9 @@ class Agent:
                          "tools": [{"ref": r, "attestation": box.tools[r]} for r in cited_t]},
             "searches": box.searches,
             "corpus": {"index": index.envelope, "head": head.envelope, "behind": stale, "reread": caught_up},
-            "policy": {"sha256": sha256(canon(policy)), "body": policy, "decisions": decisions},
+            "policy": {"id": policy["id"], "version": policy["version"], "sha256": sha256(canon(policy)), "body": policy, "decisions": decisions},
             "redactor": {**self.redactor, "redacted": redacted},
-            "embedder": {"name": self.embedder.name, "sha256": self.embedder.sha256},
+            "embedder": {"name": self.embedder.name, "version": self.embedder.version, "sha256": self.embedder.sha256},
             "agent": {"build": self.build, "brain": self.brain.identity},
             "release": self.release,
         }

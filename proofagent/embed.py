@@ -2,11 +2,12 @@
 
 The vectors ship inside the `wordllama` wheel, so nothing is downloaded and the
 exact weights can be hashed into every receipt. To use another model, provide an
-object with the same three members: `name`, `sha256`, `encode(texts)`.
+object with the same members: `name`, `version`, `sha256`, `encode(texts)`.
 """
 import hashlib
 import importlib.util
 from functools import cached_property
+from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,7 @@ from tokenizers import Tokenizer
 
 class Embedder:
     name = "wordllama-l2_supercat-256"
+    version = version("wordllama")
 
     def __init__(self):
         root = Path(importlib.util.find_spec("wordllama").origin).parent

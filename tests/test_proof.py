@@ -2,6 +2,7 @@
 import base64
 import copy
 import json
+import shutil
 import time
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -14,7 +15,7 @@ from proofagent.brains import ClaudeBrain
 from proofagent.corpus import Corpus, CorpusError
 from proofagent.crypto import canon, open_unverified
 from proofagent.embed import Embedder
-from proofagent.verify import verify, verify_chain
+from proofagent.verify import verify, verify_chain, verify_rulebook
 
 pytestmark = pytest.mark.anyio
 REFUND = "Can I get a refund on a Classic fare?"
@@ -217,3 +218,60 @@ async def test_model_claims_go_through_the_gates(agent, claim, outcome):
         agent.brain = real
     assert out["receipt"]["outcome"] == outcome
     assert verify(out["envelope"], agent.trust)["verified"]
+
+
+def bundle(ws):
+    snap = ws.head
+    return {"envelope": snap.envelope, "docs": [{
+        "doc": d.doc, "title": d.title, "version": d.version, "effective_from": d.effective_from,
+        "sections": [{"id": s.id, "title": s.title, "text": s.text} for s in d.sections]} for d in snap.docs.values()]}
+
+
+async def test_rulebook_is_versioned_and_hashes_recompute(agent):
+    ws = agent.workspace()
+    official = verify_rulebook(bundle(ws), agent.trust)
+    assert official["version"] == len(agent.corpus.editions()) and official["edit"] == 0
+    assert len({e["snapshot"].root for e in agent.corpus.editions()}) == official["version"]
+    ws.publish("fare-rules", "refunds", NEW)
+    edited = verify_rulebook(bundle(ws), agent.trust)
+    assert (edited["version"], edited["edit"], edited["based_on"]) == (official["version"], 1, official["root"])
+    altered = bundle(ws)
+    altered["docs"][0]["sections"][0]["text"] += " Not really."
+    with pytest.raises(Exception, match="does not match"):
+        verify_rulebook(altered, agent.trust)
+
+
+def test_backdated_change_cannot_rewrite_a_released_rulebook(agent, embedder, tmp_path):
+    shutil.copytree(agent_mod.ROOT / "corpus", tmp_path / "corpus")
+    (tmp_path / "corpus/lounges").mkdir()
+    text = "---\ntitle: Lounges\nversion: 1\neffective_from: {}\n---\n## Lounge access {{#access}}\nFlex passengers can use our lounges for free.\n"
+    f = tmp_path / "corpus/lounges/v1.md"
+    f.write_text(text.format("2025-07-01"))
+    with pytest.raises(ValueError, match="later effective_from"):
+        Corpus(tmp_path / "corpus", agent.corpus.signer, embedder, agent.corpus.lock())
+    f.write_text(text.format("2026-12-01"))
+    grown = Corpus(tmp_path / "corpus", agent.corpus.signer, embedder, agent.corpus.lock())
+    assert grown.active().version == agent.corpus.active().version + 1
+
+
+async def test_every_component_has_an_approved_version(agent):
+    r = (await agent.ask("Fare from Boston to Lisbon", agent.workspace()))["receipt"]
+    for part in (r["agent"]["build"], r["agent"]["brain"], r["redactor"], r["embedder"], r["policy"]):
+        assert part["version"] and len(part["sha256"]) == 64
+    for change in (lambda x: x["agent"]["brain"].update(version="9.9.9"), lambda x: x["embedder"].update(sha256="0" * 64),
+                   lambda x: x["policy"].update(version=1)):
+        assert status(verify(resign(agent, r, change), agent.trust), "release") == "fail"
+
+
+def test_first_format_receipts_still_verify():
+    old = json.loads((Path(__file__).parent / "receipt_v1.json").read_text())
+    assert verify(old["envelope"], old["trust"])["verified"]
+
+
+async def test_documents_open_by_version_and_edits_stay_private(agent):
+    a, b = agent.workspace(), agent.workspace()
+    a.publish("fare-rules", "refunds", NEW)
+    assert a.document("fare-rules", 1)[1] and a.document("fare-rules", 2)[1]
+    mine, official = a.document("fare-rules", 3)
+    assert not official and mine.sha256 == open_unverified(a.head.envelope)["docs"]["fare-rules"]["sha256"]
+    assert b.document("fare-rules", 3) is None

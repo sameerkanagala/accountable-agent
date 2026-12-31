@@ -6,12 +6,15 @@ claims; the policy gates in agent.py decide whether those claims leave the build
 import json
 import os
 import re
+from pathlib import Path
 
 import numpy as np
 
 from .crypto import sha256
 from .fares_server import AIRPORTS
 
+VERSION = "1.0.0"
+SOURCE_SHA256 = sha256(Path(__file__).read_bytes())
 _CITY = {v.lower(): k for k, v in AIRPORTS.items()} | {k.lower(): k for k in AIRPORTS} | {"nyc": "JFK"}
 _CITY_RE = re.compile(r"\b(" + "|".join(sorted(map(re.escape, _CITY), key=len, reverse=True)) + r")\b", re.I)
 _FLIGHT_RE = re.compile(r"\bSK ?\d{3}\b", re.I)
@@ -43,7 +46,7 @@ def describe_status(r: dict) -> str:
 class RulesBrain:
     """Deterministic and offline. Picks a tool by pattern and answers by quoting the best sentences."""
 
-    identity = {"kind": "rules", "model": None, "prompt_sha256": None}
+    identity = {"kind": "rules", "version": VERSION, "sha256": SOURCE_SHA256, "model": None, "prompt_sha256": None}
 
     def __init__(self, embedder):
         self.embedder = embedder
@@ -112,7 +115,7 @@ class ClaudeBrain:
             client = anthropic.AsyncAnthropic()
         self.client = client
         self.model = model or os.environ.get("PROOFAGENT_MODEL", "claude-opus-5-6")
-        self.identity = {"kind": "claude", "model": self.model,
+        self.identity = {"kind": "claude", "version": VERSION, "sha256": SOURCE_SHA256, "model": self.model,
                          "prompt_sha256": sha256(SYSTEM + json.dumps(TOOLS, sort_keys=True))}
 
     async def run(self, question: str, box) -> list[dict]:

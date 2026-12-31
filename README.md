@@ -24,12 +24,37 @@ It works offline with no model: a small rules engine quotes the corpus. Set `ANT
    - **Answer anyway** says $90, and the receipt itself proves it was outdated.
 4. Press "Try to alter it" and change a figure. The proof breaks.
 
+## Lineage
+
+Every answer shows a graph of what led to it: your question and the redactor; the rulebook, search, document and section it read; live data; and the approval, build and policy that governed it. Each box shows its version and the start of its hash, and opens the document or details behind it. The graph is drawn from the signed receipt alone.
+
+The rulebook, each policy document (any version) and the freshness policy open as pages you can print or save as PDF, with the quoted passage highlighted. The page hashes the document text again each time and says whether it matches.
+
+## The freshness policy
+
+Publishing a rule takes effect at once, but search needs time to index it. The policy says what the agent does in between, and how old live data may be.
+
+| Source | Rule |
+|---|---|
+| Rulebook, **Hold the answer** | If a rule the answer relies on has a newer version search can't see yet, don't answer |
+| Rulebook, **Re-read first** | Index the new version first, then answer from it |
+| Rulebook, **Answer anyway** | Answer from the older version and mark the receipt as outdated |
+| Live data, every option | Must be read at most 30 seconds before the answer, or it isn't used |
+
+"Followed" means the verifier compared these limits again with the signed evidence: which version search had, which was published, and when each live result was read.
+
+## Versions and hashes
+
+- **Rulebook**: all documents together, as one numbered version with one hash. It goes up by one each time a document version takes effect. A visitor's edit shows as "v5, your edit 1".
+- **Document and section**: each has its own hash, shown in the page and recomputed there from the text.
+- **Everything else**: build, policy, answerer, redactor, embedding model and live data server each have a version and hash, checked against the signed release.
+
 ## What a receipt holds
 
 | Part | How it is proved |
 |---|---|
 | Answer | Each claim cites one source. Policy claims carry an exact quote; every figure must appear in its source |
-| Corpus version and section | Section text, hash and Merkle path to a snapshot signed by the **corpus** key |
+| Rulebook version and section | Section text, hash and Merkle path to a snapshot signed by the **corpus** key |
 | Index freshness | Two signed manifests: what search could see, and what was published |
 | Live data | The MCP server's own signature (**fares** key), bound to this receipt's id |
 | Policy | Full text and hash: cosine limit, top k, data age, stale-index rule, plus each gate's result |
@@ -46,13 +71,14 @@ The whole thing is signed by the **agent** key. Because the sources have their o
 ```
 pip install cryptography
 python verify.py receipt.json --trust trust.json --question "your exact words"
+python verify.py receipt.json --trust trust.json --rulebook rulebook-v5.json
 ```
 
 Get `trust.json` (public keys) through a channel you trust, not from whoever handed you the receipt.
 
 ## Changing things
 
-- **Corpus**: add `corpus/<doc>/v<N>.md` with an `effective_from` date. Released versions are locked; editing one stops the agent from starting.
+- **Corpus**: add `corpus/<doc>/v<N>.md` with an `effective_from` date. Released document and rulebook versions are locked: editing one, removing one or backdating a new one stops the agent from starting. Commit the updated `corpus.lock.json` that `setup` writes.
 - **Policy, code, redactor, embedding model**: until you run `setup` again to approve the change, new receipts fail "Build and policy were approved". The Claude model name is recorded in each receipt but is not part of the approval.
 - **Live data**: replace the SQLite functions in `fares_server.py`. Keep `attest()`.
 
@@ -64,6 +90,8 @@ Visitors' edits stay in memory: at most 8 edits each, 5 versions per document, 3
 
 - Run one process, behind HTTPS with a request-size limit. The browser check needs HTTPS or localhost.
 - Keep `keys/` in a persistent secret store, or old receipts stop verifying after a redeploy.
+- The Dockerfile runs `setup` at every start, so each deploy approves itself. That suits a demo; in production, sign releases in CI.
+- On Railway: attach a volume at `/keys`, set `RAILWAY_RUN_UID=0` so the app can write to it, and set `PORT=8000` to match the domain's target port.
 - With Claude enabled, set a spend limit. The built-in limits are 12 questions a minute per visitor and 240 overall.
 
 Settings: `INDEX_LAG_S`, `SESSION_IDLE_S`, `MAX_SESSIONS`, `ASKS_PER_MIN`, `GLOBAL_ASKS_PER_MIN`, `SECURE_COOKIE`, `PROOFAGENT_KEYS`.

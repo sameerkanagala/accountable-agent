@@ -72,14 +72,19 @@ def parse(path: Path) -> DocVersion:
 class Snapshot:
     """An immutable set of document versions, with a signed Merkle root over every section."""
 
-    def __init__(self, docs: dict[str, DocVersion], signer: Signer, published_at: float):
+    def __init__(self, docs: dict[str, DocVersion], signer: Signer, published_at: float,
+                 version: int, edit: int = 0, based_on: str | None = None):
+        self.version, self.edit = version, edit
         self.docs = docs
         self.sections = [(d, s) for _, d in sorted(docs.items()) for s in d.sections]
         self.leaves = [self.leaf(d, s) for d, s in self.sections]
         root, self.proofs = merkle([canon(x) for x in self.leaves])
         self.sandbox = signer.role == "sandbox"
         self.envelope = signer.sign("snapshot", {
-            "schema": "proofagent.snapshot/v1",
+            "schema": "proofagent.snapshot/v2",
+            # Rulebook version: goes up by one with every document version that takes effect.
+            # `edit` counts a visitor's private changes on top of it; `based_on` is the official root.
+            "version": version, "edit": edit, "based_on": based_on,
             "scope": signer.role,
             "root": root,
             "leaf_count": len(self.leaves),
@@ -108,24 +113,50 @@ class Corpus:
             self.versions.setdefault(v.doc, []).append(v)
         for vs in self.versions.values():
             vs.sort(key=lambda v: v.version)
+        have = {f"{v.doc}@v{v.version}" for vs in self.versions.values() for v in vs}
+        gone = [k for k in lock or {} if not k.startswith("rulebook@") and k not in have]
+        if gone:
+            raise ValueError(f"Released versions are missing from the corpus: {', '.join(gone)}")
         self.signer, self.embedder = signer, embedder
         self.vector = lru_cache(maxsize=4096)(lambda text: embedder.encode([text])[0])
 
+        for e in self.editions():
+            locked = (lock or {}).get(f"rulebook@v{e['version']}")
+            if locked and locked != e["snapshot"].root:
+                raise ValueError(f"Rulebook v{e['version']} was already released with different contents. "
+                                 "Give the new document version a later effective_from date.")
+
     def lock(self) -> dict:
-        return {f"{v.doc}@v{v.version}": v.sha256 for vs in self.versions.values() for v in vs}
+        """Hashes that may never change once released: each document version and each rulebook version."""
+        docs = {f"{v.doc}@v{v.version}": v.sha256 for vs in self.versions.values() for v in vs}
+        return docs | {f"rulebook@v{e['version']}": e["snapshot"].root for e in self.editions()}
+
+    def _timeline(self) -> list[DocVersion]:
+        return sorted((v for vs in self.versions.values() for v in vs), key=lambda v: (v.effective_from, v.doc, v.version))
+
+    def editions(self) -> list[dict]:
+        """Every rulebook version in effect so far, oldest first, with the change that created it."""
+        return self._editions(datetime.now(timezone.utc).date().isoformat())
+
+    @lru_cache(maxsize=2)
+    def _editions(self, today: str) -> list[dict]:
+        out, docs = [], {}
+        for v in self._timeline():
+            if v.effective_from > today:
+                break
+            if v.doc not in docs or v.version > docs[v.doc].version:
+                docs = {**docs, v.doc: v}
+            out.append({"version": len(out) + 1, "effective_from": v.effective_from, "change": v,
+                        "snapshot": Snapshot(docs, self.signer, time.time(), len(out) + 1)})
+        return out
+
+    def planned(self) -> list[DocVersion]:
+        today = datetime.now(timezone.utc).date().isoformat()
+        return [v for v in self._timeline() if v.effective_from > today]
 
     def active(self) -> Snapshot:
         """Latest version of each document whose effective date has arrived."""
-        return self._active(datetime.now(timezone.utc).date().isoformat())
-
-    @lru_cache(maxsize=2)
-    def _active(self, today: str) -> Snapshot:
-        docs = {}
-        for doc, versions in self.versions.items():
-            live = [v for v in versions if v.effective_from <= today]
-            if live:
-                docs[doc] = live[-1]
-        return Snapshot(docs, self.signer, time.time())
+        return self.editions()[-1]["snapshot"]
 
 
 class Workspace:
@@ -163,6 +194,14 @@ class Workspace:
         return [{"doc": k, "indexed": index[k].version, "published": d.version}
                 for k, d in sorted(head.items()) if index[k].sha256 != d.sha256]
 
+    def document(self, doc: str, version: int) -> tuple[DocVersion, bool] | None:
+        """Any official version, or one of this visitor's own. Returns (document, is_official)."""
+        for versions, official in ((self.corpus.versions.get(doc, []), True), (self.history.get(doc, []), False)):
+            for v in versions:
+                if v.version == version:
+                    return v, official
+        return None
+
     def index_eta(self) -> float:
         return max(0.0, self._index_due - time.time()) if self.behind() and self._index_due else 0.0
 
@@ -188,7 +227,9 @@ class Workspace:
         self.history[doc] = (self.history.get(doc, []) + [new])[-self.KEEP_VERSIONS:]
         # Any snapshot containing a visitor's text is signed with the sandbox key, never the corpus key.
         self._index = before
-        self._head = Snapshot({**self.corpus.active().docs, **self._own}, self._signer, time.time())
+        base = self.corpus.active()
+        self._head = Snapshot({**base.docs, **self._own}, self._signer, time.time(),
+                              base.version, self.edits + 1, base.root)
         if self._index_due is None:
             self._index_due = time.time() + self.lag
         self.edits += 1

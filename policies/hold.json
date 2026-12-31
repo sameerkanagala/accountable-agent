@@ -1,7 +1,8 @@
 {
   "id": "hold",
-  "version": 1,
+  "version": 2,
   "label": "Hold the answer",
+  "summary": "If a rule the answer relies on has a newer version that search can't see yet, don't answer. Say which version is missing.",
   "retrieval": {
     "min_cosine": 0.4,
     "top_k": 4

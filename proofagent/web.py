@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from . import redact
 from .agent import Agent
 from .corpus import CorpusError, Workspace
+from .crypto import canon, sha256
 
 KEYS = Path(os.environ.get("PROOFAGENT_KEYS", "keys"))
 LAG_S = float(os.environ.get("INDEX_LAG_S", "20"))
@@ -134,14 +135,21 @@ def view(agent: Agent, s: Session) -> dict:
     for k, d in sorted(head.docs.items()):
         later = [v for v in agent.corpus.versions[k] if v.effective_from > d.effective_from and v.version > d.version]
         docs.append({
-            "doc": k, "title": d.title, "published": d.version, "indexed": index.docs[k].version,
+            "doc": k, "title": d.title, "sha256": d.sha256, "published": d.version, "indexed": index.docs[k].version,
             "effective_from": d.effective_from, "edited": d.sha256 != base.docs[k].sha256,
-            "upcoming": [{"version": v.version, "effective_from": v.effective_from} for v in later],
+            "upcoming": [{"version": v.version, "effective_from": v.effective_from, "sha256": v.sha256} for v in later],
             "sections": [{"id": x.id, "title": x.title, "text": x.text} for x in d.sections]})
+    editions = agent.corpus.editions()
     return {"docs": docs, "behind": ws.behind(), "index_eta": round(ws.index_eta(), 1), "lag": LAG_S,
             "sandbox": head.sandbox, "edits_left": ws.MAX_EDITS - ws.edits, "max_text": ws.MAX_TEXT,
             "idle_minutes": round(IDLE_S / 60), "brain": agent.brain.identity,
-            "policies": [{"id": p["id"], "label": p["label"]} for p in agent.policies.values()]}
+            "policies": [{**p, "sha256": sha256(canon(p))} for p in agent.policies.values()],
+            "rulebook": {
+                "envelope": head.envelope, "searched": {"version": index.version, "edit": index.edit, "root": index.root},
+                "history": [{"version": e["version"], "root": e["snapshot"].root, "effective_from": e["effective_from"],
+                             "change": f"{e['change'].title} v{e['change'].version}"} for e in reversed(editions)],
+                "planned": [{"effective_from": v.effective_from, "change": f"{v.title} v{v.version}"}
+                            for v in agent.corpus.planned()]}}
 
 
 class Ask(BaseModel):
@@ -162,6 +170,19 @@ async def state(request: Request, response: Response):
         sid, s = sessions.create(app.state.agent)
         response.set_cookie(COOKIE, sid, httponly=True, samesite="strict", secure=SECURE_COOKIE, max_age=int(IDLE_S * 3))
     return view(app.state.agent, s)
+
+
+@app.get("/api/document/{doc}/{version}")
+async def document(doc: str, version: int, request: Request):
+    s = sessions.get(request.cookies.get(COOKIE))
+    ws = s.ws if s else app.state.agent.workspace()
+    found = ws.document(doc, version)
+    if not found:
+        raise HTTPException(404, "That version isn't available. Edited copies are temporary.")
+    d, official = found
+    return {"doc": d.doc, "title": d.title, "version": d.version, "effective_from": d.effective_from, "official": official,
+            "planned": official and d in app.state.agent.corpus.planned(),
+            "sections": [{"id": x.id, "title": x.title, "text": x.text} for x in d.sections]}
 
 
 @app.post("/api/edit")

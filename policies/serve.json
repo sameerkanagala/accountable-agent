@@ -1,7 +1,8 @@
 {
   "id": "serve",
-  "version": 1,
+  "version": 2,
   "label": "Answer anyway",
+  "summary": "Answer from the version search can see, even if it is out of date, and mark the receipt as outdated.",
   "retrieval": {
     "min_cosine": 0.4,
     "top_k": 4

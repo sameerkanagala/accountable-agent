@@ -13,10 +13,10 @@ from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
-from . import __version__
 from .corpus import now_iso
 from .crypto import Signer, sha256
 
+VERSION = "1.0.0"
 TICK_S = 15  # prices move every 15 seconds
 AIRPORTS = {"BOS": "Boston", "JFK": "New York", "ORD": "Chicago", "SFO": "San Francisco",
             "LIS": "Lisbon", "DUB": "Dublin", "KEF": "Reykjavik"}
@@ -57,7 +57,7 @@ def refresh(db: sqlite3.Connection, tick: int):
 def build_server(signer: Signer) -> MCPServer:
     db, state = open_db(), {"tick": None}
     source = sha256(Path(__file__).read_bytes())
-    server = MCPServer("skylark-fares", version=__version__,
+    server = MCPServer("skylark-fares", version=VERSION,
                        instructions="Live Skylark Air fares and flight status. Results are signed.")
 
     def current() -> sqlite3.Connection:
@@ -71,7 +71,7 @@ def build_server(signer: Signer) -> MCPServer:
         # request_id is the receipt id, so an old result cannot be replayed into a new answer.
         return json.dumps(signer.sign("tool-result", {
             "schema": "proofagent.tool-result/v1",
-            "server": {"name": "skylark-fares", "version": __version__, "source_sha256": source},
+            "server": {"name": "skylark-fares", "version": VERSION, "source_sha256": source},
             "tool": tool, "args": args, "request_id": request_id,
             "observed_at": now_iso(), "result": result,
         }))
