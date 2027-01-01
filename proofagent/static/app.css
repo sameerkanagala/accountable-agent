@@ -15,7 +15,9 @@ nav a{color:var(--ink);font-weight:700;text-decoration:none;padding:6px 0;border
 nav a:hover{border-color:var(--line)}
 nav a[aria-current]{border-color:var(--blue)}
 header p{margin:0;max-width:66ch;color:var(--soft)}
-main{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(300px,1fr);gap:36px;padding-bottom:64px;align-items:start}
+/* Question on the left, its answer beside it. Rule changes and the rulebook stay under the question, so a long answer never pushes them away. */
+main{display:grid;grid-template-columns:minmax(300px,1fr) minmax(0,1.65fr);grid-template-areas:"desk out" "rules out";grid-template-rows:auto 1fr;gap:36px;padding-bottom:64px;align-items:start}
+.desk{grid-area:desk}.out{grid-area:out;min-width:0}.rules{grid-area:rules}
 button,input,textarea{font:inherit;color:inherit}
 button{background:none;border:1px solid var(--line);border-radius:4px;padding:7px 12px;cursor:pointer;background:var(--sheet);font-size:14px}
 button:hover{border-color:var(--ink)}
@@ -40,8 +42,14 @@ input[type=radio]{accent-color:var(--blue);width:17px;height:17px;margin:2px 0 0
 #error{color:var(--bad);margin:8px 0 0}
 #notice{color:var(--late);margin:8px 0 0}
 #error:empty,#notice:empty{display:none}
-#empty{color:var(--soft);max-width:56ch;margin-top:28px}
-#answers{margin-top:24px;display:grid;gap:24px}
+#empty{color:var(--soft);border:2px dashed var(--line);border-radius:6px;padding:56px 28px;text-align:center}
+#empty p{margin:0 auto 4px;max-width:44ch}
+#empty strong{color:var(--ink);font-size:18px}
+#answers{display:grid;gap:24px}
+#answers>.ticket{scroll-margin-top:16px}
+#answers>.ticket:nth-child(2)::before{content:"Earlier answers";grid-column:1/-1;font-weight:700;padding:8px 0 12px}
+.ticket.new .body{animation:arrive 1.6s ease-out}
+@keyframes arrive{0%,35%{box-shadow:inset 0 5px 0 var(--blue)}100%{box-shadow:inset 0 5px 0 transparent}}
 
 #all{margin-top:24px}
 /* The answer is a ticket; its proof is the stub. A failed check tears the stub off. */
@@ -213,6 +221,6 @@ code{font:12.5px "B612 Mono",monospace}
 .diff .tools{align-items:center}.diff small{color:var(--soft)}
 #reset{margin-top:4px}
 #rulebook{margin-top:34px}
-@media(max-width:940px){main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:940px){main{grid-template-columns:minmax(0,1fr);grid-template-areas:"desk" "out" "rules";grid-template-rows:none}#empty{padding:28px 20px}}
 @media(max-width:640px){.view{padding-left:16px;padding-right:16px}.choices,.words,.kinds{grid-template-columns:minmax(0,1fr);padding:8px 16px}.choices dt,.words dt,.kinds dt{padding-bottom:0}.choices dd,.words dd,.kinds dd{padding-top:2px}.lanes{grid-template-columns:minmax(0,1fr);gap:6px}.gates{gap:10px}.gates .cap{grid-template-columns:minmax(0,1fr)}.gates .chip{height:26px}.gates .name{padding:5px 6px;text-align:center}.gates:has(.expanded){grid-template-columns:minmax(0,1fr)}.lineage{padding-left:14px;padding-right:14px}.branches{gap:10px}header,main{padding-left:16px;padding-right:16px}.ticket{grid-template-columns:minmax(0,1fr)}.body{border-radius:6px 6px 0 0}.stub{border-left:0;border-top:2px dashed var(--line);border-radius:0 0 6px 6px}.ticket.open .stub{border-radius:0}.ticket.broken .stub{transform:translate(4px,10px) rotate(1.5deg)}}
-@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
