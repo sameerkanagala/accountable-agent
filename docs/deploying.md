@@ -57,7 +57,7 @@ It gives up after 90 seconds. Railway applies variable changes only when you dep
 - Run one copy of the agent only. Sessions live in its memory.
 - Set a spending limit with your host. The built-in limits are 12 questions a minute per visitor session and 240 a minute overall.
 - Leave `ANTHROPIC_API_KEY` unset unless you've set a spending limit there too.
-- Each deploy clears visitors' simulated changes and causes a short outage.
+- Each deploy ends visitors' sessions, so their simulated changes are cleared.
 - Use HTTPS. Browsers only check signatures on HTTPS or localhost.
 
 ## For production

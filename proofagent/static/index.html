@@ -71,22 +71,25 @@
   </ol>
 
   <h3>Why an assistant can be out of date</h3>
-  <p>Say the airline lowers a fee this morning. The rule changes straight away, but the assistant's search takes a little time to catch up. Ask in between, and many assistants would confidently tell you the old price.</p>
+  <p>Say the airline lowers a fee this morning. The rule changes straight away, but the assistant's search takes a little time to catch up. Ask in between, and an assistant that doesn't check could tell you the old price.</p>
   <p>This one compares what it can find with what has actually been published. You choose what it does when they don't match:</p>
   <dl class="choices">
     <dt>Hold the answer</dt><dd>It tells you a newer rule exists and waits.</dd>
     <dt>Re-read first</dt><dd>It catches up, then answers from the new rule.</dd>
     <dt>Answer anyway</dt><dd>It gives the old answer, and the receipt is clearly marked as outdated.</dd>
   </dl>
+  <p>For most customers, re-reading is the best choice: a short wait, then the right answer. This demo starts on hold because that makes the gap easiest to see.</p>
   <p>Catching up normally takes a fraction of a second. This demo slows it to <span data-fill="lag">20</span> seconds so you can see it happen.</p>
   <p><button class="primary" type="button" data-go="simulate">Try it: change a rule</button></p>
 
-  <h3>How to read the graph</h3>
-  <p>Under each answer is a picture of everything that led to it. Start at the top and follow the lines down. Click a box to see more. The colors tell you what kind of thing it is:</p>
+  <h3>How to read the lineage</h3>
+  <p>Under each answer is its lineage: a picture of everything that led to it. Start at the top and follow the lines down. Click a box to see more. The colors tell you what kind of thing it is:</p>
   <dl class="kinds" id="kinds"></dl>
 
   <h3>Words you'll come across</h3>
   <dl class="words">
+    <dt>Lineage</dt><dd>Where an answer came from: what was read, which version, which policy applied, and each check along the way.</dd>
+    <dt>Receipt</dt><dd>A file that holds the answer and its lineage, sealed together. You can download it and check it later.</dd>
     <dt>Rulebook</dt><dd>All of the airline's policies together, with one version number.</dd>
     <dt>Version</dt><dd>Rules change over time. Each change gets a new number, and old versions are kept exactly as they were.</dd>
     <dt>Hash</dt><dd>A fingerprint for a piece of text, like <code>2b8896431a</code>. Change one letter and the fingerprint is completely different, so it's easy to tell whether two copies are the same.</dd>
@@ -100,7 +103,7 @@
   <h2 tabindex="-1">About</h2>
   <p class="lead">An assistant that backs up every answer. And when it can't, it says so.</p>
   <p>More and more companies answer your questions with an AI assistant. When one tells you a refund costs $90, how do you know where that came from, or whether it's still true? Usually you can't tell.</p>
-  <p>This demo shows it doesn't have to be that way. Every answer here comes with the rule it used, which version of that rule, and proof that nobody has changed it since.</p>
+  <p>This demo shows it doesn't have to be that way. Every answer here comes with its lineage: what it read, which version, which policy applied, and every check it passed. And there's proof that nobody has changed it since.</p>
 
   <h3>Three things to try</h3>
   <ul class="tries">
