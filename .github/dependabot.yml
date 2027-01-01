@@ -14,3 +14,6 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule: {interval: weekly}
+    ignore:   # the project is built and tested on Python 3.13; move to a newer one on purpose, not by bot
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]

@@ -116,14 +116,21 @@ async function ask(question) {
   question = question.trim(); $('error').textContent = $('notice').textContent = '';
   if (question.length < 2) return fail(new Error('Type a question first.'));
   $('q').value = question;
-  const btn = document.querySelector('#ask .primary'); btn.disabled = true;
+  const btn = document.querySelector('#ask .primary'); btn.disabled = true; btn.textContent = 'Asking'; $('said').textContent = '';
   try {
     const out = await api('/api/ask', { question, policy: document.querySelector('[name=policy]:checked').value });
     kept.push({ envelope: out.envelope, salt: out.salt, question: out.question });
     $('empty').hidden = true; $('all').hidden = kept.length < 2;
-    const made = await ticket(out); for (const t of $('answers').children) t.setLineage(false); $('answers').prepend(made); setState(out.state, !open);
+    const made = await ticket(out); for (const t of $('answers').children) t.setLineage(false); $('answers').prepend(made); setState(out.state, !open); arrive(made);
     while ($('answers').children.length > 20) $('answers').lastChild.remove();
-  } catch (e) { fail(e); } finally { btn.disabled = false; }
+  } catch (e) { fail(e); } finally { btn.disabled = false; btn.textContent = 'Ask'; }
+}
+/** Make sure a new answer is noticed: mark it, announce it, and scroll to it only if it isn't already in view. */
+function arrive(made) {
+  for (const t of document.querySelectorAll('.ticket.new')) t.classList.remove('new');
+  made.classList.add('new'); $('said').textContent = `Answer: ${made.querySelector('.text').textContent}`;
+  const { top } = made.getBoundingClientRect();
+  if (top < 0 || top > innerHeight * .6) made.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 }
 
 async function ticket({ envelope, salt }) {

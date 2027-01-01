@@ -29,12 +29,14 @@ Two services run from the same repository: the agent, which is public, and the k
    |---|---|
    | `KEEPER_URL` | `http://keeper.railway.internal:8080` |
    | `KEEPER_TOKEN` | The same value as the key service |
-   | `PORT` | `8000`, and point the domain at the same port |
+   | `PORT` | `8080`, and point the domain at the same port |
+   | `RAILWAY_HEALTHCHECK_TIMEOUT_SEC` | `600`, so a new agent has time to wait for the key service |
    | `SOURCE_URL` | Your repository's address, if it's public. The graph then links to the commit |
 
-3. Generate a domain.
+3. Under **Settings**, set the healthcheck path to `/.well-known/proof-agent-trust.json`. It only passes once the key service has approved this version of the agent, so the old agent keeps answering until the new one is ready.
+4. Generate a domain.
 
-Turn on **Wait for CI** for both, so a failed run on `main` never deploys. Both redeploy on each push. For a minute or so the agent may be newer than the key service, and visitors are asked to try again.
+Turn on **Wait for CI** for both, so a failed run on `main` never deploys. Both redeploy on each push. While the key service restarts, visitors may be asked to try again for a moment.
 
 **If the agent shows 502 and its log stops at "Waiting for application startup"**, it can't use the key service yet. Its log says why:
 
@@ -45,6 +47,10 @@ Turn on **Wait for CI** for both, so a failed run on `main` never deploys. Both 
 | `answered 404` | The key service is missing its start command |
 
 It gives up after 90 seconds. Railway applies variable changes only when you deploy them.
+
+**If only one service updates after a merge**, check that both are connected to the right repository under **Settings**, **Source**. Renaming the repository on GitHub breaks that link, and each service has to be reconnected.
+
+**To deploy by hand**, press Cmd+K and choose **Deploy latest commit**. **Redeploy** runs the same old commit again.
 
 ## Before you share it
 

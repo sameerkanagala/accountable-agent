@@ -4,7 +4,7 @@
 
 Everyone is building agents. Very few can show why you should believe the answer. This is a small, complete example of one that can.
 
-**[Try the live demo](https://accountable-agent-production.up.railway.app)**. No sign-up. It's a help assistant for a fictional airline.
+**[Try the live demo](https://accountable-agent.leadng.app)**. No sign-up. It's a help assistant for a fictional airline.
 
 <img src="docs/lineage.png" width="560" alt="An answer the agent refused to give because its search index was out of date, with a graph showing everything that led to that decision">
 
@@ -69,7 +69,7 @@ Download a receipt from the demo, then:
 
 ```
 pip install cryptography
-curl -o trust.json https://accountable-agent-production.up.railway.app/.well-known/proof-agent-trust.json
+curl -o trust.json https://accountable-agent.leadng.app/.well-known/proof-agent-trust.json
 python proofagent/verify.py receipt.json --trust trust.json
 ```
 
