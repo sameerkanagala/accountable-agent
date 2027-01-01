@@ -108,6 +108,8 @@ async def guard(request: Request, call_next):
         "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; "
         "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
     res.headers["X-Content-Type-Options"] = "nosniff"
+    # Browsers may keep a copy but must ask if it's still current, or a deploy mixes a new page with old styles.
+    res.headers["Cache-Control"] = "no-cache"
     res.headers["Referrer-Policy"] = "no-referrer"
     return res
 
