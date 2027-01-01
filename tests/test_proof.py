@@ -500,3 +500,14 @@ def test_retired_keys_only_count_for_old_receipts():
             k["retired_at"] = retired_at
         res = verify(old["envelope"], trust)
         assert res["verified"] == ok and status(res, "keys") == ("note" if ok else "fail")
+
+
+def test_browsers_recheck_every_file_after_a_deploy():
+    from fastapi.testclient import TestClient
+    from proofagent.web import app
+    site = TestClient(app)   # not started, so this needs no key service
+    for path in ("/", "/static/app.css", "/static/app.js", "/static/lineage.js", "/static/verify.js"):
+        first = site.get(path)
+        assert first.status_code == 200 and first.headers["cache-control"] == "no-cache", path
+        if path.startswith("/static/"):   # unchanged files cost one short "still current" reply, not a download
+            assert site.get(path, headers={"if-none-match": first.headers["etag"]}).status_code == 304, path
